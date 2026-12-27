@@ -9,6 +9,38 @@ import Maintenance from "./components/pages/Maintenance";
 import AccessRestricted from "./components/pages/AccessRestricted";
 import { useShop } from "./context/ShopContext";
 
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, errorMessage: "" };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, errorMessage: error.message };
+  }
+  componentDidCatch(error, errorInfo) {
+    console.error("ErrorBoundary caught:", error, errorInfo);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-[#F8F9FA]">
+          <div className="bg-white p-8 rounded-lg shadow">
+            <h2 className="text-[#C32929] mb-4">Something went wrong</h2>
+            <p className="text-[#57524B] mb-6">{this.state.errorMessage}</p>
+            <button
+              onClick={() => window.location.reload()}
+              className="btn bg-[#171512] text-white px-4 py-2 rounded"
+            >
+              Reload
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const Home = lazy(() => import("./components/pages/Home"));
 const Error = lazy(() => import("./components/pages/Error"));
 const Blog = lazy(() => import("./components/pages/Blog"));
@@ -64,7 +96,8 @@ function App() {
         {showMaintenance ? (
           <Maintenance />
         ) : (
-          <Routes>
+          <ErrorBoundary>
+            <Routes>
             <Route path="/" element={<RootLayouts />}>
               <Route index element={<Home />} />
               <Route path="/blog" element={<Blog />} />
@@ -100,6 +133,7 @@ function App() {
             <Route path="/dashboard" element={isAdmin ? <Dashboard /> : <AccessRestricted />} />
             <Route path="*" element={<Error />} />
           </Routes>
+          </ErrorBoundary>
         )}
       </Suspense>
     </ReactLenis>
