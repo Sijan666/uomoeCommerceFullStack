@@ -32,7 +32,7 @@ async function verificationEmail(email , token) {
     console.log("Email sent successfully: ", info.messageId);
     return true;
   } catch (error) {
-    console.error("Error sending email: ", error);
+    console.error("[EMAIL_ERROR] Error sending email: ", error);
     return false;
   }
 }
@@ -53,7 +53,7 @@ async function forgetPassEmail(email , token) {
     console.log("Email sent successfully: ", info.messageId);
     return true;
   } catch (error) {
-    console.error("Error sending email: ", error);
+    console.error("[EMAIL_ERROR] Error sending email: ", error);
     return false;
   }
 }
