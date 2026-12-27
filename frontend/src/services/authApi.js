@@ -64,9 +64,14 @@ export async function resendVerificationRequest(email) {
 }
 
 export async function googleLoginRequest(idTokenOrCredential) {
-  const idToken = typeof idTokenOrCredential === "string"
-    ? idTokenOrCredential
-    : idTokenOrCredential.idToken || idTokenOrCredential.credential;
+  const idToken =
+    typeof idTokenOrCredential === "string"
+      ? idTokenOrCredential
+      : idTokenOrCredential?.idToken || idTokenOrCredential?.credential || "";
+
+  if (!idToken) {
+    throw new Error("Google sign-in did not return a credential.");
+  }
 
   const response = await api.post("/auth/google", { idToken }, { auth: false });
   const token = response?.accessToken || response?.data?.accessToken || "";
