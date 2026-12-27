@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { FiChevronDown, FiEdit2, FiTrash2, FiX } from "react-icons/fi";
+import { FiCheck, FiChevronDown, FiEdit2, FiPlus, FiTag, FiTrash2, FiX } from "react-icons/fi";
 import Button from "../Button";
 import { useShop } from "../../context/ShopContext";
 import { fetchAdminReviews } from "../../services/adminApi";
@@ -10,6 +10,8 @@ import {
   Drawer,
   EmptyState,
   PageHeader,
+  Table,
+  ToggleSwitch,
   buttonStyles,
   inputClass,
   labelClass,
