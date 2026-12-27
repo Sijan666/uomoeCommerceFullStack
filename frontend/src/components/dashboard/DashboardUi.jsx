@@ -102,6 +102,34 @@ export const ProductThumb = ({ src, fallbackSrc, alt = "Product", className = ""
   </div>
 );
 
+export const Table = ({ children, className = "" }) => (
+  <table className={`w-full min-w-[760px] border-collapse text-left ${className}`}>
+    {children}
+  </table>
+);
+
+export const ToggleSwitch = ({ checked, onChange, label }) => (
+  <Button
+    type="button"
+    role="switch"
+    aria-label={label}
+    aria-checked={checked}
+    onClick={onChange}
+    className={`inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border p-0.5 transition-colors ${
+      checked
+        ? "justify-end border-[#171512] bg-[#171512]"
+        : "justify-start border-[#E6E1D8] bg-[#F7F5F2]"
+    }`}
+    btnText={
+      <span
+        className={`h-4 w-4 rounded-full transition-colors ${
+          checked ? "bg-white" : "bg-[#A29B91]"
+        }`}
+      />
+    }
+  />
+);
+
 export const Drawer = ({ open, onClose, title, subtitle, children, widthClass = "sm:max-w-lg" }) => {
   useEffect(() => {
     if (!open) return undefined;
