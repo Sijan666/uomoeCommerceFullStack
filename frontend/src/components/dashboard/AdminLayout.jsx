@@ -49,6 +49,8 @@ const NAV_ITEMS = [
   { id: "customers", label: "Customers", icon: FiUsers },
   { id: "marketing", label: "Marketing", icon: FiTag },
   { id: "inventory", label: "Inventory", icon: FiAlertTriangle },
+  { id: "categories", label: "Categories", icon: FiGrid },
+  { id: "reviews", label: "Reviews", icon: FiTag },
   { id: "analytics", label: "Analytics", icon: FiBarChart2 },
   { id: "settings", label: "Settings", icon: FiSettings },
 ];

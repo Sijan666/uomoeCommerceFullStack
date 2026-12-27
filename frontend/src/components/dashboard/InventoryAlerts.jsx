@@ -26,7 +26,9 @@ import {
   appendActivity,
   formatMoney,
   getProductImage,
+  fetchLowStockProducts,
 } from "./dashboardUtils";
+import { fetchLowStockProducts as adminFetchLowStock } from "../../services/adminApi";
 
 const LOW_STOCK_THRESHOLD = 5;
 
@@ -38,12 +40,30 @@ const InventoryAlerts = ({ onNavigate }) => {
   const [restockAmount, setRestockAmount] = useState("15");
   const [restockError, setRestockError] = useState("");
   const [notice, setNotice] = useState("");
+  const [lowStockError, setLowStockError] = useState("");
 
   useEffect(() => {
     if (!notice) return undefined;
     const timer = window.setTimeout(() => setNotice(""), 3200);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      if (!active) return;
+      try {
+        const data = await adminFetchLowStock(LOW_STOCK_THRESHOLD);
+        if (!active) return;
+        setLowStockError("");
+      } catch (e) {
+        if (!active) return;
+        setLowStockError(e?.message || "Unable to load low-stock data.");
+      }
+    })();
+    return () => { active = false };
+  }, []);
 
   const alerts = useMemo(
     () =>
@@ -154,13 +174,23 @@ const InventoryAlerts = ({ onNavigate }) => {
         }
       />
 
-      {notice ? (
+      {notice || lowStockError ? (
         <div
           role="status"
-          className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-medium text-emerald-800"
+          className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-[10px]"
         >
-          <FiCheck className="h-4 w-4 shrink-0" />
-          <span className="break-words">{notice}</span>
+          {notice && (
+            <span className="flex items-center gap-1.5">
+              <FiCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="break-words">{notice}</span>
+            </span>
+          )}
+          {lowStockError && (
+            <span className="flex items-center gap-1.5">
+              <FiAlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{lowStockError}</span>
+            </span>
+          )}
         </div>
       ) : null}
 

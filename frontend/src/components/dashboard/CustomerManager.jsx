@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
 import {
   FiAward,
   FiCalendar,
@@ -20,16 +20,8 @@ import {
   buttonStyles,
   inputClass,
 } from "./DashboardUi";
-import {
-  formatDate,
-  formatMoney,
-  getOrderCustomerEmail,
-  getOrderCustomerName,
-  getOrderItemQuantity,
-  normalizeOrderStatus,
-  relativeTime,
-  useStoredState,
-} from "./dashboardUtils";
+import { formatDate, formatMoney, getOrderCustomerEmail, getOrderCustomerName, getOrderItemQuantity, normalizeOrderStatus, relativeTime } from "./dashboardUtils";
+import { fetchUsers } from "../../services/adminApi";
 
 const STATUS_TONES = {
   Pending: "warning",
@@ -183,12 +175,32 @@ const buildCustomers = (orders, accounts) => {
 
 const CustomerManager = ({ onNavigate }) => {
   const { orders } = useShop();
-  const [accounts] = useStoredState("uomo_users", []);
   const [search, setSearch] = useState("");
   const [tagFilter, setTagFilter] = useState("all");
   const [activeCustomerKey, setActiveCustomerKey] = useState(null);
+  const [accounts, setAccounts] = useState([]);
+  const [accountsLoading, setAccountsLoading] = useState(true);
+  const [accountsError, setAccountsError] = useState("");
 
-  const customers = useMemo(() => buildCustomers(orders, accounts), [orders, accounts]);
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      if (!active) return;
+      try {
+        const data = await fetchUsers();
+        if (!active) return;
+        setAccounts(data);
+        setAccountsLoading(false);
+      } catch (e) {
+        if (!active) return;
+        setAccountsError(e?.message || "Unable to load customers.");
+        setAccountsLoading(false);
+      }
+    })();
+    return () => { active = false };
+  }, []);
+
+  const customers = useMemo(() => buildCustomers(orders, accounts), [orders]);
 
   const tagCounts = useMemo(() => {
     const counts = { all: customers.length, VIP: 0, Active: 0, New: 0 };

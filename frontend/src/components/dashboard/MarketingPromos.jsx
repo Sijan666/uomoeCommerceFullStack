@@ -25,17 +25,8 @@ import {
   selectClass,
   textareaClass,
 } from "./DashboardUi";
-import {
-  EMPTY_FLASH_SALE,
-  FLASH_SALE_KEY,
-  NEWSLETTER_KEY,
-  PROMOS_KEY,
-  appendActivity,
-  formatDate,
-  formatMoney,
-  relativeTime,
-  useStoredState,
-} from "./dashboardUtils";
+import { fetchNewsletterSubscribers } from "../../services/adminApi";
+import { appendActivity, formatDate, formatMoney, relativeTime } from "./dashboardUtils";
 
 const EMPTY_PROMO = {
   code: "",
@@ -77,9 +68,9 @@ const toDateTimeLocal = (value) => {
 };
 
 const MarketingPromos = () => {
-  const [promos, setPromos] = useStoredState(PROMOS_KEY, []);
+  const [promos, setPromos] = useState([]);
   const [flash, setFlash] = useStoredState(FLASH_SALE_KEY, () => ({ ...EMPTY_FLASH_SALE }));
-  const [subscribers] = useStoredState(NEWSLETTER_KEY, []);
+  const [subscribers, setSubscribers] = useState([]);
   const [promoDrawerOpen, setPromoDrawerOpen] = useState(false);
   const [editingPromo, setEditingPromo] = useState(null);
   const [promoForm, setPromoForm] = useState(EMPTY_PROMO);

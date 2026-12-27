@@ -33,6 +33,7 @@ import {
 
 const EMPTY_FORM = {
   title: "",
+  shortDescription: "",
   category: "",
   brand: "UOMO",
   price: "",
@@ -110,6 +111,7 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
     setEditingProduct(product);
     setForm({
       title: product.title || "",
+      shortDescription: product.shortDescription || "",
       category: product.category || "",
       brand: product.brand || "UOMO",
       price: product.price ?? "",
@@ -148,6 +150,7 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
     const nextErrors = {};
     if (!form.title.trim()) nextErrors.title = "Product title is required.";
     if (!form.category.trim()) nextErrors.category = "Category is required.";
+    if (!form.shortDescription.trim()) nextErrors.shortDescription = "Short description is required.";
     const price = Number(form.price);
     if (form.price === "" || !Number.isFinite(price) || price < 0) {
       nextErrors.price = "Enter a valid price.";
@@ -171,6 +174,7 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
 
     const values = {
       title: form.title.trim(),
+      shortDescription: form.shortDescription.trim(),
       category: form.category.trim(),
       brand: form.brand.trim() || "UOMO",
       price: Number(form.price),

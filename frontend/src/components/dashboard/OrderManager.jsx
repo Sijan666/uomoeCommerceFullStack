@@ -81,6 +81,8 @@ const OrderManager = () => {
   const [statusFilter, setStatusFilter] = useState("all");
   const [activeOrderId, setActiveOrderId] = useState(null);
   const [statusNotice, setStatusNotice] = useState("");
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState("");
 
   useEffect(() => {
     if (!statusNotice) return undefined;
@@ -131,11 +133,19 @@ const OrderManager = () => {
     });
   }, [sortedOrders, search, statusFilter]);
 
-  const handleStatusChange = (newStatus) => {
+  const handleStatusChange = async (newStatus) => {
     if (!activeOrder) return;
-    adminUpdateOrder(activeOrder.id, { status: newStatus });
-    appendActivity("Order updated", `${activeOrder.id} moved to ${newStatus}`);
-    setStatusNotice(`Order marked as ${newStatus}.`);
+    setStatusLoading(true);
+    setStatusError("");
+    try {
+      await adminUpdateOrder(activeOrder.id, { status: newStatus });
+      appendActivity("Order updated", `${activeOrder.id} moved to ${newStatus}`);
+      setStatusNotice(`Order marked as ${newStatus}.`);
+    } catch (err) {
+      setStatusError(err?.message || "Unable to update order status.");
+    } finally {
+      setStatusLoading(false);
+    }
   };
 
   const activeStatus = activeOrder ? normalizeOrderStatus(activeOrder.status) : "Pending";
@@ -387,11 +397,21 @@ const OrderManager = () => {
                   <FiChevronDown className="h-3.5 w-3.5" />
                 </span>
               </div>
-              {statusNotice ? (
-                <p className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
-                  <FiCheck className="h-3.5 w-3.5" />
-                  {statusNotice}
-                </p>
+              {statusNotice || statusError ? (
+                <div className="flex items-start gap-2 rounded-xl border border-white/10 px-3.5 py-2.5 text-[10px]">
+                  {statusNotice ? (
+                    <span className="flex items-center gap-1.5">
+                      <FiCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span>{statusNotice}</span>
+                    </span>
+                  ) : null}
+                  {statusError ? (
+                    <span className="flex items-center gap-1.5">
+                      <FiAlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span>{statusError}</span>
+                    </span>
+                  ) : null}
+                </div>
               ) : (
                 <p className="mt-1.5 text-[10px] text-[#A29B91]">
                   Changes sync instantly with the live storefront archive.
