@@ -4,6 +4,7 @@ const passwordRegex = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
 const bcrypt = require("bcrypt");
 const {verificationEmail, forgetPassEmail} = require("../utils/emailSender");
 const jwt = require("jsonwebtoken");
+const {OAuth2Client} = require("google-auth-library");
 
 
 // registration
@@ -435,6 +436,74 @@ const changePasswordController = async (req, res) => {
   }
 };
 
+
+
+// google authentication controller
+
+const googleAuthController = async (req, res) => {
+  try {
+    const { idToken } = req.body;
+    const credential = idToken || req.body.credential;
+    if (!credential) {
+      return res.status(400).json({ success: false, message: 'ID token missing' });
+    }
+    const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+    const ticket = await client.verifyIdToken({
+      idToken: credential,
+      audience: process.env.GOOGLE_CLIENT_ID,
+    });
+    const payload = ticket.getPayload();
+    const email = payload.email.toLowerCase();
+    const name = payload.given_name || payload.name || '';
+    const googleId = payload.sub;
+
+    let user = await User.findOne({ email });
+    if (user) {
+      user.isVerified = true;
+      if (!user.googleId) user.googleId = googleId;
+      if (user.authProvider !== 'google') user.authProvider = 'google';
+      await user.save();
+    } else {
+      const randomPassword = Math.random().toString(36).slice(2, 12);
+      const hashPassword = await bcrypt.hash(randomPassword, 10);
+      user = new User({
+        fullName: name,
+        email,
+        password: hashPassword,
+        terms: true,
+        role: 'user',
+        isVerified: true,
+        authProvider: 'google',
+        googleId,
+      });
+      await user.save();
+    }
+
+    const token = jwt.sign(
+      { _id: user._id, email: user.email, role: user.role },
+      process.env.JWT_SECRET_ACCESS,
+      { expiresIn: '30d' }
+    );
+
+    res.status(200).json({
+      success: true,
+      message: 'Google login successful',
+      data: {
+        _id: user._id,
+        fullName: user.fullName,
+        email: user.email,
+        role: user.role,
+      },
+      accessToken: token,
+    });
+  } catch (error) {
+    console.error('Google auth error:', error);
+    res.status(500).json({ success: false, message: 'Google authentication failed' });
+  }
+};
+
+
+
 module.exports = {
   registrationController,
   loginController,
@@ -444,4 +513,5 @@ module.exports = {
   resendVerificationController,
   getMeController,
   changePasswordController,
+  googleAuthController,
 };
