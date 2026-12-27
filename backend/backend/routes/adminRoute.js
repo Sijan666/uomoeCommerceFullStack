@@ -1,5 +1,5 @@
 const express = require("express");
-const { alluserController, deleteUserController, singleUserController, activeUserController, deactiveUserController, updateUserController, updateCategory, deleteCategory, categoryStatus, createCategoryController, allCategoriesController, allSubCategoriesController, createSubCategoryController, updateSubCategoryController, subCategoryStatusController, deleteSubCategoryController } = require("../controllers/adminController");
+const { alluserController, registeredUsersController, deleteUserController, singleUserController, activeUserController, deactiveUserController, updateUserController, updateCategory, deleteCategory, categoryStatus, createCategoryController, allCategoriesController, allSubCategoriesController, createSubCategoryController, updateSubCategoryController, subCategoryStatusController, deleteSubCategoryController } = require("../controllers/adminController");
 const { getAllReviewsController, deleteReviewController } = require("../controllers/productController");
 const { createCoupon, getAllCoupons, updateCoupon, deleteCoupon, updateCouponStatus } = require("../controllers/couponController");
 const { getAllOrders, updateOrderStatus } = require("../controllers/orderController");
@@ -27,6 +27,18 @@ const router = express.Router();
  *         description: success
  */
 router.get("/alluser", alluserController);
+
+/**
+ * @swagger
+ * /api/v1/admin/users:
+ *   get:
+ *     summary: get all registered accounts
+ *     tags: [Admin]
+ *     responses:
+ *       200:
+ *         description: success
+ */
+router.get("/users", registeredUsersController);
 
 /**
  * @swagger
