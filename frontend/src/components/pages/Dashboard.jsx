@@ -15,6 +15,7 @@ import MarketingPromos from "../dashboard/MarketingPromos";
 import OrderManager from "../dashboard/OrderManager";
 import ProductManager from "../dashboard/ProductManager";
 import StoreSettings from "../dashboard/StoreSettings";
+import Users from "../dashboard/Users";
 import { purgeLegacySeeds } from "../dashboard/dashboardUtils";
 import { buttonStyles } from "../dashboard/DashboardUi";
 
@@ -25,6 +26,7 @@ const VIEW_COMPONENTS = {
   products: ProductManager,
   orders: OrderManager,
   customers: CustomerManager,
+  users: Users,
   marketing: MarketingPromos,
   inventory: InventoryAlerts,
   analytics: AnalyticsView,
