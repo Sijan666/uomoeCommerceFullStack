@@ -5,12 +5,15 @@ import App from './App.jsx'
 import { BrowserRouter } from 'react-router-dom'
 import { HelmetProvider } from 'react-helmet-async'
 import { ShopProvider } from './context/ShopContext.jsx'
+import { GoogleOAuthProvider } from './components/GoogleOAuthProvider'
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <HelmetProvider>
       <BrowserRouter>
-        <ShopProvider><App /></ShopProvider>
+        <GoogleOAuthProvider clientId={import.meta.env.VITE_GOOGLE_CLIENT_ID}>
+          <ShopProvider><App /></ShopProvider>
+        </GoogleOAuthProvider>
       </BrowserRouter>
     </HelmetProvider>
   </StrictMode>,
