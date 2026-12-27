@@ -1,6 +1,7 @@
 import React, { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { FiEye, FiEyeOff, FiLock } from "react-icons/fi";
+import { GoogleLogin } from "@react-oauth/google";
 import Button from "../Button";
 import Container from "../Container";
 import { useShop } from "../../context/ShopContext";
@@ -13,7 +14,9 @@ const privileges = [
 ];
 
 const Register = () => {
-  const { register } = useShop();
+  const { register, googleLogin } = useShop();
+  const navigate = useNavigate();
+  const location = useLocation();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmation, setShowConfirmation] = useState(false);
   const [error, setError] = useState("");
@@ -123,6 +126,47 @@ const Register = () => {
               <p className="text-[11px] leading-relaxed text-[#8A8A8A]">We will email you a secure verification link. Your password is encrypted and never stored in this browser.</p>
               <Button type="submit" disabled={submitting} btnText={<><FiLock aria-hidden="true" /> {submitting ? "Creating account..." : "Create private account"}</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60" />
             </form>
+
+            <div className="mt-5 min-w-0">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="h-px flex-1 bg-[#EAEAEA]" />
+                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-[#9A948B]">OR</span>
+                <span className="h-px flex-1 bg-[#EAEAEA]" />
+              </div>
+              <div className="mt-5 flex w-full min-w-0 justify-center overflow-hidden">
+                <GoogleLogin
+                  text="signup_with"
+                  onSuccess={async (credentialResponse) => {
+                    const credential = credentialResponse?.credential;
+                    if (!credential) {
+                      setError("Google sign-up did not return a credential. Please try again.");
+                      return;
+                    }
+                    if (submitting) return;
+                    setError("");
+                    setMessage("");
+                    setSubmitting(true);
+
+                    try {
+                      await googleLogin(credential);
+                      const destination =
+                        location.state?.from?.pathname || location.state?.from || "/profile";
+                      navigate(destination, { replace: true });
+                    } catch (googleError) {
+                      setError(
+                        getErrorMessage(googleError, "Google sign-up failed. Please try again."),
+                      );
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  onError={() => {
+                    setError("Google sign-up failed. Please try again.");
+                  }}
+                />
+              </div>
+            </div>
+
             <p className="mt-5 text-center text-xs text-[#756F66]">Already a client? <Link to="/login" className="cursor-pointer font-medium text-[#171512] underline underline-offset-4">Sign in</Link></p>
           </section>
         </div>
