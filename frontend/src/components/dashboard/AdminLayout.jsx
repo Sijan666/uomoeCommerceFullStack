@@ -17,6 +17,7 @@ import {
   FiSettings,
   FiShoppingBag,
   FiTag,
+  FiUserCheck,
   FiUsers,
   FiX,
 } from "react-icons/fi";
@@ -47,6 +48,7 @@ const NAV_ITEMS = [
   { id: "products", label: "Products", icon: FiPackage },
   { id: "orders", label: "Orders", icon: FiShoppingBag },
   { id: "customers", label: "Customers", icon: FiUsers },
+  { id: "users", label: "Users", icon: FiUserCheck },
   { id: "marketing", label: "Marketing", icon: FiTag },
   { id: "inventory", label: "Inventory", icon: FiAlertTriangle },
   { id: "categories", label: "Categories", icon: FiGrid },
