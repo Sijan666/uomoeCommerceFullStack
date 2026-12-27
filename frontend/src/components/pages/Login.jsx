@@ -24,6 +24,7 @@ const Login = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [showResend, setShowResend] = useState("");
 
   const submit = async (event) => {
     event.preventDefault();
@@ -37,7 +38,9 @@ const Login = () => {
         location.state?.from?.pathname || location.state?.from || "/profile";
       navigate(destination, { replace: true });
     } catch (loginError) {
-      setError(getErrorMessage(loginError, "Invalid email or password."));
+      const msg = getErrorMessage(loginError, "Invalid email or password.");
+      setError(msg);
+      setShowResend (/verify/i.test(msg));
     } finally {
       setSubmitting(false);
     }
@@ -71,6 +74,16 @@ const Login = () => {
             </div>
 
             {error && <p role="alert" className="mt-4 border border-[#E8C9C9] bg-[#FFF8F7] px-3.5 py-3 text-xs leading-relaxed text-[#9F1D2B]">{error}</p>}
+{showResend && email && (
+  <p role="alert" className="mt-4 border border-[#E8C9C9] bg-[#FFF8F7] px-3.5 py-3 text-xs leading-relaxed text-[#9F1D2B]">
+    <button
+      onClick={() => resendVerificationRequest(email).then(() => setError("Verification email resent.")).catch(() => setError("Failed to resend"))}
+      className="text underline"
+    >
+      Resend Verification Email
+    </button>
+  </p>
+)}
 
             <form onSubmit={submit} className="mt-6 space-y-4">
               <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#57524B]">
@@ -87,6 +100,18 @@ const Login = () => {
               <div className="flex justify-end">
                 <Link to="/forgot-password" className="cursor-pointer text-[10px] font-medium uppercase tracking-[0.12em] text-[#756F66] underline underline-offset-4 transition-colors hover:text-[#171512]">Forgot password?</Link>
               </div>
+              <GoogleLogin
+                onSuccess={async credential => {
+                  try {
+                    await googleLogin(credential);
+                    navigate("/profile", { replace: true });
+                  } catch (e) {
+                    setError(getErrorMessage(e, "Google login failed"));
+                  }
+                }}
+                onError={({ error }) => setError(getErrorMessage(error, "Google login failed"))}
+                className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60"
+              />
               <Button type="submit" disabled={submitting} btnText={<><FiLock aria-hidden="true" /> {submitting ? "Signing in..." : "Sign in to archive"}</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60" />
             </form>
 
