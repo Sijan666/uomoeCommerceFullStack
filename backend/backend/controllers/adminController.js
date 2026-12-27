@@ -24,6 +24,28 @@ const alluserController = async (req,res) => {
 }
 
 
+// all registered accounts (safe projection)
+const registeredUsersController = async (req, res) => {
+    try {
+        const users = await User.find({})
+            .select("_id fullName email role isVerified authProvider createdAt")
+            .sort({ createdAt: -1, _id: -1 })
+            .lean()
+
+        return res.status(200).json({
+            success: true,
+            message: `${users.length} users found`,
+            data: users
+        })
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "server error",
+            error: error.message
+        })
+    }
+}
+
 // delete user
 const deleteUserController = async (req, res) => {
     try {
@@ -555,6 +577,7 @@ const deleteSubCategoryController = async (req, res) => {
 
 module.exports = {
     alluserController,
+    registeredUsersController,
     deleteUserController,
     singleUserController,
     activeUserController,
