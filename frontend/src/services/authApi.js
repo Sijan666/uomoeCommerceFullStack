@@ -63,6 +63,28 @@ export async function resendVerificationRequest(email) {
   return response;
 }
 
+export async function googleLoginRequest(idTokenOrCredential) {
+  const idToken = typeof idTokenOrCredential === "string"
+    ? idTokenOrCredential
+    : idTokenOrCredential.idToken || idTokenOrCredential.credential;
+
+  const response = await api.post("/auth/google", { idToken }, { auth: false });
+  const token = response?.accessToken || response?.data?.accessToken || "";
+
+  if (!token) {
+    throw new Error("Google login succeeded but no access token was returned.");
+  }
+
+  setToken(token);
+
+  try {
+    return await fetchCurrentUser();
+  } catch (error) {
+    clearToken();
+    throw error;
+  }
+}
+
 export async function forgotPasswordRequest(email) {
   const response = await api.post(
     "/auth/forgetpassword",

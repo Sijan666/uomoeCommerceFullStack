@@ -569,6 +569,17 @@ export function ShopProvider({ children }) {
     clearCommerceState();
   }, [clearCommerceState]);
 
+  const googleLogin = useCallback(async (credential) => {
+    const account = await googleLoginRequest(credential);
+    const version = ++sessionVersionRef.current;
+    setUser(account);
+    await loadAccountCommerce(account);
+    if (version !== sessionVersionRef.current) {
+      throw new Error("Your session changed while signing in. Please try again.");
+    }
+    return account;
+  }, [loadAccountCommerce]);
+
   const updateProfile = useCallback(async (details = {}) => {
     const updated = await updateProfileRequest(details);
     setUser(updated);
@@ -850,6 +861,7 @@ export function ShopProvider({ children }) {
       cancelOrder,
       reorder,
       findOrder,
+    googleLogin,
     }),
     [
       products,
@@ -899,6 +911,7 @@ export function ShopProvider({ children }) {
       cancelOrder,
       reorder,
       findOrder,
+    googleLogin,
     ],
   );
 
