@@ -26,7 +26,15 @@ import {
   textareaClass,
 } from "./DashboardUi";
 import { fetchNewsletterSubscribers } from "../../services/adminApi";
-import { appendActivity, formatDate, formatMoney, relativeTime } from "./dashboardUtils";
+import {
+  EMPTY_FLASH_SALE,
+  FLASH_SALE_KEY,
+  appendActivity,
+  formatDate,
+  formatMoney,
+  relativeTime,
+  useStoredState,
+} from "./dashboardUtils";
 
 const EMPTY_PROMO = {
   code: "",
