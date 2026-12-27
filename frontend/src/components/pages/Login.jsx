@@ -5,7 +5,6 @@ import Button from "../Button";
 import Container from "../Container";
 import { useShop } from "../../context/ShopContext";
 import { getErrorMessage } from "../../services/api";
-import { googleLoginRequest } from "../../services/authApi";
 import { resendVerificationRequest } from "../../services/authApi";
 import { GoogleLogin } from "@react-oauth/google";
 
@@ -16,7 +15,7 @@ const privileges = [
 ];
 
 const Login = () => {
-  const { login } = useShop();
+  const { login, googleLogin } = useShop();
   const navigate = useNavigate();
   const location = useLocation();
   const [email, setEmail] = useState("");
@@ -100,18 +99,39 @@ const Login = () => {
               <div className="flex justify-end">
                 <Link to="/forgot-password" className="cursor-pointer text-[10px] font-medium uppercase tracking-[0.12em] text-[#756F66] underline underline-offset-4 transition-colors hover:text-[#171512]">Forgot password?</Link>
               </div>
-              <GoogleLogin
-                onSuccess={async credential => {
-                  try {
-                    await googleLogin(credential);
-                    navigate("/profile", { replace: true });
-                  } catch (e) {
-                    setError(getErrorMessage(e, "Google login failed"));
-                  }
-                }}
-                onError={({ error }) => setError(getErrorMessage(error, "Google login failed"))}
-                className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60"
-              />
+              <div className="flex w-full min-w-0 justify-center overflow-hidden">
+                <GoogleLogin
+                  text="signin_with"
+                  onSuccess={async (credentialResponse) => {
+                    const credential = credentialResponse?.credential;
+                    if (!credential) {
+                      setError("Google sign-in did not return a credential. Please try again.");
+                      return;
+                    }
+                    if (submitting) return;
+                    setError("");
+                    setShowResend(false);
+                    setSubmitting(true);
+
+                    try {
+                      await googleLogin(credential);
+                      const destination =
+                        location.state?.from?.pathname || location.state?.from || "/profile";
+                      navigate(destination, { replace: true });
+                    } catch (googleError) {
+                      setError(
+                        getErrorMessage(googleError, "Google sign-in failed. Please try again."),
+                      );
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  onError={() => {
+                    setShowResend(false);
+                    setError("Google sign-in failed. Please try again.");
+                  }}
+                />
+              </div>
               <Button type="submit" disabled={submitting} btnText={<><FiLock aria-hidden="true" /> {submitting ? "Signing in..." : "Sign in to archive"}</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60" />
             </form>
 
