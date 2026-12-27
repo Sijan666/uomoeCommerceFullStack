@@ -53,6 +53,15 @@ const userSchema = new Schema({
       type: Boolean,
       default: false,
     },
+    authProvider: {
+      type: String,
+      enum: ["local","google"],
+      default: "local",
+    },
+    googleId: {
+      type: String,
+      default: null,
+    },
 })
 
 module.exports = mongoose.model("User", userSchema);

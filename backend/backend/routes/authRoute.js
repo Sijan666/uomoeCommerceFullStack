@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { registrationController, loginController, verifyController, forgetPasswordController, resetPasswordController, resendVerificationController, getMeController, changePasswordController } = require("../controllers/authControllers");
+const { registrationController, loginController, verifyController, forgetPasswordController, resetPasswordController, resendVerificationController, getMeController, changePasswordController, googleAuthController } = require("../controllers/authControllers");
 const { authMiddleware } = require("../middlewares/roleMiddleware");
 
 /**
@@ -199,4 +199,5 @@ router.get("/me", authMiddleware, getMeController);
  */
 router.patch("/change-password", authMiddleware, changePasswordController);
 
+router.post("/google", googleAuthController);
 module.exports = router;
