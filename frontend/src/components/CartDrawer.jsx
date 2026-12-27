@@ -16,11 +16,13 @@ const CartDrawer = ({ open, onClose }) => {
     coupon,
     discount,
     shippingCost,
+    settings,
     changeQuantity,
     removeFromCart,
   } = useShop();
-  const progress = Math.min(100, (subtotal / 150) * 100);
-  const remaining = Math.max(0, 150 - subtotal);
+  const freeShippingThreshold = Number(settings.freeShippingThreshold) || 150;
+  const progress = Math.min(100, (subtotal / freeShippingThreshold) * 100);
+  const remaining = Math.max(0, freeShippingThreshold - subtotal);
 
   useEffect(() => {
     if (!open) return undefined;

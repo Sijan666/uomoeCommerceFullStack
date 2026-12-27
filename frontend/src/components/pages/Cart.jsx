@@ -6,10 +6,10 @@ import Container from "../Container";
 import Image from "../Image";
 import { useShop } from "../../context/ShopContext";
 
-const getDeliveryOptions = (subtotal) => [
+const getDeliveryOptions = (subtotal, threshold = 150) => [
   {
     label: "Standard Atelier Delivery",
-    note: subtotal >= 150 ? "Complimentary" : "$10.00",
+    note: subtotal >= threshold ? "Complimentary" : "$10.00",
   },
   {
     label: "Global Express Courier",
@@ -55,23 +55,38 @@ const Cart = () => {
     setShipping,
     shippingCost,
     total,
+    settings,
     wishlist,
     toggleWishlist,
   } = useShop();
   const [code, setCode] = useState(coupon || "");
   const [couponMessage, setCouponMessage] = useState("");
-  const shippingProgress = Math.min(100, (subtotal / 150) * 100);
-  const remainingForShipping = Math.max(0, 150 - subtotal);
+  const shippingThreshold = Number(settings.freeShippingThreshold) || 150;
+  const shippingProgress = Math.min(100, (subtotal / shippingThreshold) * 100);
+  const remainingForShipping = Math.max(0, shippingThreshold - subtotal);
 
-  const moveToWishlist = (item) => {
-    if (!wishlist.includes(item.id)) toggleWishlist(item.id);
-    removeFromCart(item.id, item.size, item.color);
+  const moveToWishlist = async (item) => {
+    if (!wishlist.includes(item.id)) {
+      const saved = await toggleWishlist(item.id);
+      if (!saved) return;
+    }
+    await removeFromCart(item.id, item.size, item.color);
   };
 
-  const handleCoupon = (event) => {
+  const handleCoupon = async (event) => {
     event.preventDefault();
-    const success = applyCoupon(code);
-    setCouponMessage(success ? `${code.trim().toUpperCase()} applied to your order.` : "Enter UOMO15 or UOMO20 to apply a private offer.");
+    const result = await applyCoupon(code);
+    setCouponMessage(
+      result.ok
+        ? result.message
+        : result.message || "That offer is not available for this order.",
+    );
+  };
+
+  const removeCoupon = async () => {
+    await applyCoupon("");
+    setCode("");
+    setCouponMessage("");
   };
 
   return (
@@ -90,8 +105,8 @@ const Cart = () => {
               role="progressbar"
               aria-label="Complimentary express delivery progress"
               aria-valuemin={0}
-              aria-valuemax={150}
-              aria-valuenow={Math.min(subtotal, 150)}
+              aria-valuemax={shippingThreshold}
+              aria-valuenow={Math.min(subtotal, shippingThreshold)}
             >
               <div className="h-full bg-[#171512]" style={{ width: `${shippingProgress}%` }} />
             </div>
@@ -167,7 +182,7 @@ const Cart = () => {
           <div className="flex items-center justify-between gap-3">
             <h2 className="text-xs font-semibold uppercase tracking-[0.16em]">Order summary</h2>
             {coupon && (
-              <Button btnText="Remove offer" onClick={() => { applyCoupon(""); setCouponMessage(""); }} className="text-[10px] text-[#C32929] underline underline-offset-2" />
+              <Button btnText="Remove offer" onClick={removeCoupon} className="text-[10px] text-[#C32929] underline underline-offset-2" />
             )}
           </div>
 
@@ -180,7 +195,7 @@ const Cart = () => {
 
           <fieldset className="space-y-2 border-t border-[#E6E1D8] pt-4">
             <legend className="mb-2 text-[10px] font-semibold uppercase tracking-[0.16em]">Delivery method</legend>
-            {getDeliveryOptions(subtotal).map((option) => (
+            {getDeliveryOptions(subtotal, shippingThreshold).map((option) => (
               <label key={option.label} className="flex min-w-0 cursor-pointer items-center gap-2.5 text-xs">
                 <input type="radio" name="delivery" checked={shipping === option.label} onChange={() => setShipping(option.label)} className="accent-[#171512]" />
                 <span className="min-w-0 flex-1">{option.label}</span>

@@ -95,9 +95,29 @@ const bulkProductUpload = async (req, res) => {
 // create product
 const createproduct = async (req,res) => {
     try {
-        let {title, brand, description, shortDescription, price, discountPrice, discountType, discountDate, category, subCategory, isMain, owner, stock} = req.body
+        let {title, brand, description, shortDescription, price, discountPrice, discountType, discountDate, category, subCategory, isMain, owner, stock, sizes, colors, tags, status, thumbnail} = req.body
         if (!owner && req.user) {
             owner = req.user._id;
+        }
+
+        const allowedStatuses = ["pending", "approved", "rejected"]
+        const productStatus = status || "pending"
+
+        if (!allowedStatuses.includes(productStatus)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product status"
+            });
+        }
+
+        const normalizeList = (value, fallback = []) => {
+            if (Array.isArray(value)) {
+                return value.map((entry) => String(entry).trim()).filter(Boolean)
+            }
+            if (typeof value === "string") {
+                return value.split(",").map((entry) => entry.trim()).filter(Boolean)
+            }
+            return fallback
         }
         
         if (!title || !description || !shortDescription || !price || discountPrice === undefined || discountPrice === "" || !category || !subCategory) {
@@ -147,6 +167,15 @@ const createproduct = async (req,res) => {
                 isMain : index == isMain ? true : false
             })
         })
+
+        const thumbnailUrl = String(thumbnail || "").trim()
+
+        if (!images.length && thumbnailUrl) {
+            images.push({
+                url: thumbnailUrl,
+                isMain: true
+            })
+        }
 
         if (price <= 0) {
             return res.status(400).json({
@@ -199,6 +228,10 @@ const createproduct = async (req,res) => {
             discountType,
             discountDate,
             stock,
+            sizes: normalizeList(sizes, ["S", "M", "L", "XL"]),
+            colors: normalizeList(colors, ["Black", "White", "Blue"]),
+            tags: normalizeList(tags),
+            status: productStatus,
             category,
             subCategory,
             slug,
@@ -576,6 +609,13 @@ const updateProduct = async (req, res) => {
 
         const images = [...existingProduct.images];
 
+        if (req.body.status !== undefined && !["pending", "approved", "rejected"].includes(req.body.status)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product status"
+            });
+        }
+
         if (req.files) {
             req.files.map((item) => {
                 images.push({
@@ -585,7 +625,32 @@ const updateProduct = async (req, res) => {
             });
         }
 
+        const thumbnailUrl = String(req.body.thumbnail || "").trim()
+        const hasThumbnail = images.some((image) => image.url === thumbnailUrl)
+
+        if (thumbnailUrl && !hasThumbnail) {
+            const hasMain = images.some((image) => image.isMain)
+            images.unshift({
+                url: thumbnailUrl,
+                isMain: !hasMain
+            })
+        }
+
         existingProduct.images = images;
+
+        if (typeof req.body.sizes === "string") {
+            req.body.sizes = req.body.sizes.split(",").map((entry) => entry.trim()).filter(Boolean)
+        }
+        if (typeof req.body.colors === "string") {
+            req.body.colors = req.body.colors.split(",").map((entry) => entry.trim()).filter(Boolean)
+        }
+        if (typeof req.body.tags === "string") {
+            req.body.tags = req.body.tags.split(",").map((entry) => entry.trim()).filter(Boolean)
+        }
+
+        delete req.body.thumbnail
+        delete req.body.image
+        delete req.body.images
 
         Object.assign(existingProduct, req.body);
         existingProduct.images = images;
@@ -632,7 +697,7 @@ const getSingleProduct = async (req,res) => {
             });
         }
 
-        let singleProduct = await Product.findOne({slug})
+        let singleProduct = await Product.findOne({slug}).populate(['category', 'subCategory', 'owner'])
 
         if (!singleProduct) {
             return res.status(404).json({
@@ -658,7 +723,7 @@ const getSingleProduct = async (req,res) => {
 // rating
 const ratingController = async (req, res) => {
     try {
-        const { productId, rating, comment } = req.body
+        const { productId, rating, comment, headline } = req.body
         const user = req.user ? req.user._id : req.body.user
 
         if (!productId || rating === undefined || rating === "" || !user) {
@@ -726,6 +791,7 @@ const ratingController = async (req, res) => {
             product: productId,
             rating: ratingValue,
             comment,
+            headline: headline ? String(headline).trim() : "",
             images
         }).save()
 
@@ -750,7 +816,7 @@ const updateReviewController = async (req, res) => {
     try {
         const { id } = req.params
         const user = req.user._id
-        const { rating, comment } = req.body
+        const { rating, comment, headline } = req.body
 
         const existingReview = await Review.findOne({ _id: id })
 
@@ -783,6 +849,10 @@ const updateReviewController = async (req, res) => {
 
         if (comment !== undefined) {
             existingReview.comment = comment
+        }
+
+        if (headline !== undefined) {
+            existingReview.headline = String(headline).trim()
         }
 
         let images = [...existingReview.images]

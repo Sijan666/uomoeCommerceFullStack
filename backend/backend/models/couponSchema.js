@@ -20,6 +20,10 @@ const couponSchema = new Schema({
         type: Number,
         default: 0
     },
+    expiryDate: {
+        type: Date,
+        default: null
+    },
     status: {
         type: String,
         enum: ['active', 'deactive'],

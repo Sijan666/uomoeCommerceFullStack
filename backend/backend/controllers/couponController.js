@@ -8,7 +8,7 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$
 // create coupon
 const createCoupon = async (req, res) => {
     try {
-        const { couponType, couponAmount, minimumAmount, status } = req.body
+        const { couponType, couponAmount, minimumAmount, status, expiryDate } = req.body
         const owner = req.user ? req.user._id : req.body.owner
         const code = String(req.body.code || "").trim().toUpperCase()
 
@@ -56,6 +56,17 @@ const createCoupon = async (req, res) => {
             })
         }
 
+        let parsedExpiryDate = null
+        if (expiryDate !== undefined && expiryDate !== null && expiryDate !== "") {
+            parsedExpiryDate = new Date(expiryDate)
+            if (Number.isNaN(parsedExpiryDate.getTime())) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Coupon expiry date must be valid"
+                })
+            }
+        }
+
         const existingCoupon = await Coupon.findOne({ code })
 
         if (existingCoupon) {
@@ -70,6 +81,7 @@ const createCoupon = async (req, res) => {
             couponType,
             couponAmount: amount,
             minimumAmount: minimumAmount !== undefined && minimumAmount !== "" ? Number(minimumAmount) : 0,
+            expiryDate: parsedExpiryDate,
             status: status || "active",
             owner
         }).save()
@@ -114,6 +126,13 @@ const validateCoupon = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "Coupon is inactive"
+            })
+        }
+
+        if (existingCoupon.expiryDate && new Date(existingCoupon.expiryDate).getTime() < Date.now()) {
+            return res.status(400).json({
+                success: false,
+                message: "Coupon has expired"
             })
         }
 
@@ -228,7 +247,7 @@ const updateCoupon = async (req, res) => {
             })
         }
 
-        const { code, couponType, couponAmount, minimumAmount, status } = req.body
+        const { code, couponType, couponAmount, minimumAmount, status, expiryDate } = req.body
 
         if (code !== undefined) {
             const normalizedCode = String(code).trim().toUpperCase()
@@ -294,6 +313,21 @@ const updateCoupon = async (req, res) => {
                 })
             }
             existingCoupon.minimumAmount = parsedMinimum
+        }
+
+        if (expiryDate !== undefined) {
+            if (expiryDate === null || expiryDate === "") {
+                existingCoupon.expiryDate = null
+            } else {
+                const parsedExpiryDate = new Date(expiryDate)
+                if (Number.isNaN(parsedExpiryDate.getTime())) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Coupon expiry date must be valid"
+                    })
+                }
+                existingCoupon.expiryDate = parsedExpiryDate
+            }
         }
 
         if (status !== undefined) {

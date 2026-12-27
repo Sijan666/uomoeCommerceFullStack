@@ -64,13 +64,24 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [quickViewOpen]);
 
-  const handleAddToCart = () => {
-    shop.addToCart(item, { quantity: 1 });
-    setAdded(true);
-    window.setTimeout(() => setAdded(false), 1400);
+  const handleAddToCart = async () => {
+    try {
+      const addedToBag = await shop.addToCart(item, { quantity: 1 });
+      if (!addedToBag) return;
+      setAdded(true);
+      window.setTimeout(() => setAdded(false), 1400);
+    } catch {
+      setAdded(false);
+    }
   };
 
-  const handleWishlist = () => shop.toggleWishlist(item.id);
+  const handleWishlist = async () => {
+    try {
+      await shop.toggleWishlist(item.id);
+    } catch {
+      // Authentication redirect and API errors are handled by the context.
+    }
+  };
 
   const heartIcon = isWishlisted ? (
     <IoHeart aria-hidden="true" className="h-4 w-4 text-[#9F1D2B]" />

@@ -120,7 +120,7 @@ const ReceivedOrder = () => {
           </>
         ) : (
           <div className="rounded-2xl border border-[#E6E1D8] bg-[#FAF8F5] px-5 py-12 text-center">
-            <p className="text-xs text-[#756F66]">No recent order is available in this browser.</p>
+            <p className="text-xs text-[#756F66]">No recent order is available for this account.</p>
             <Link to="/shop" className="mt-5 inline-flex rounded-full bg-[#171512] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white">Explore the archive</Link>
           </div>
         )}

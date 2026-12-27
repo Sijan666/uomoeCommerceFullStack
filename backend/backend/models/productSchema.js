@@ -52,6 +52,18 @@ const productSchema = new Schema({
     discountDate: {
         type: Date
     },
+    sizes: {
+        type: [String],
+        default: ["S", "M", "L", "XL"]
+    },
+    colors: {
+        type: [String],
+        default: ["Black", "White", "Blue"]
+    },
+    tags: {
+        type: [String],
+        default: []
+    },
     stock: {
         type: Number,
         default: 0

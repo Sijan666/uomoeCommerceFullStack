@@ -1,9 +1,9 @@
 # Project Rules for Codex
 
-1. **Frontend-Only, DummyJSON Products & `localStorage` Persistence:**
-   - This is a strictly frontend-only React application. Do NOT create any custom backend servers or database connections.
-   - Fetch the product catalog, categories, and product details from the public **DummyJSON API** (`https://dummyjson.com/products`) and cache the normalized products in `localStorage`.
-   - Persist all user-specific states (cart items, wishlist, user authentication, saved addresses, placed orders, coupon usage, cookie consent, newsletter dismissal) exclusively in browser `localStorage`.
+1. **Full-Stack, Backend-First Single Source of Truth:**
+   - This is a full-stack React application backed by the Express/MongoDB server in `backend/backend/`. All business data (products, categories, cart, wishlist, coupons, orders, payments, reviews, users, settings, newsletter) must come from `backend/backend/` API routes.
+   - Do NOT fetch product data from DummyJSON or any external catalog in the frontend. Use the centralized API helper in `src/services/` with `VITE_API_BASE_URL` and `VITE_ASSET_BASE_URL` environment variables.
+   - Only the authentication token may be persisted in browser `localStorage`. Do NOT persist fake user accounts, passwords, carts, wishlists, orders, coupons, or other business records in `localStorage`.
 
 2. **Mandatory Reuse of Existing Common Components:**
    - Always inspect and reuse the existing shared components instead of creating raw HTML tags (`<button>`, `<img>`, custom wrappers) or duplicate UI components:

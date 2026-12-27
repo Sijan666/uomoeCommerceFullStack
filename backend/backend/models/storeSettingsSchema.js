@@ -42,6 +42,26 @@ const storeSettingsSchema = new Schema({
         type: String,
         default: "Complimentary express delivery on orders over $150."
     },
+    flashSaleEnabled: {
+        type: Boolean,
+        default: false
+    },
+    flashSaleBadge: {
+        type: String,
+        default: ""
+    },
+    flashSaleTitle: {
+        type: String,
+        default: ""
+    },
+    flashSaleMessage: {
+        type: String,
+        default: ""
+    },
+    flashSaleEndsAt: {
+        type: Date,
+        default: null
+    },
     updatedBy: {
         type: Schema.Types.ObjectId,
         ref: "User"

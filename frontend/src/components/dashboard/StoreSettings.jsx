@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { FiAlertTriangle, FiCheck, FiRotateCcw } from "react-icons/fi";
+import { useShop } from "../../context/ShopContext";
+import { DEFAULT_STORE_SETTINGS } from "../../services/mappers";
 import Button from "../Button";
 import {
   Badge,
@@ -11,17 +13,12 @@ import {
   labelClass,
   textareaClass,
 } from "./DashboardUi";
-import {
-  DEFAULT_SETTINGS,
-  SETTINGS_KEY,
-  appendActivity,
-  formatMoney,
-  useStoredState,
-} from "./dashboardUtils";
+import { formatMoney } from "./dashboardUtils";
 
 const toForm = (settings) => ({
   storeName: settings.storeName || "",
   supportEmail: settings.supportEmail || "",
+  supportPhone: settings.supportPhone || "",
   freeShippingThreshold: String(settings.freeShippingThreshold ?? 0),
   taxRate: String(settings.taxRate ?? 0),
   maintenanceMode: Boolean(settings.maintenanceMode),
@@ -52,18 +49,38 @@ const ToggleSwitch = ({ checked, onChange, label }) => (
 );
 
 const StoreSettings = () => {
-  const [settings, setSettings] = useStoredState(SETTINGS_KEY, () => ({ ...DEFAULT_SETTINGS }));
+  const { settings, loadAdminSettings, saveStoreSettings } = useShop();
   const [form, setForm] = useState(() => toForm(settings));
   const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
 
   useEffect(() => {
-    setForm((current) => ({
-      ...current,
-      maintenanceMode: Boolean(settings.maintenanceMode),
-    }));
-  }, [settings.maintenanceMode]);
+    let active = true;
+
+    const loadSettings = async () => {
+      try {
+        const loaded = await loadAdminSettings();
+        if (!active) return;
+        setForm(toForm(loaded));
+        setError("");
+      } catch (loadError) {
+        if (!active) return;
+        setError(loadError?.message || "Unable to load store settings.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    loadSettings();
+    return () => {
+      active = false;
+    };
+  }, [loadAdminSettings]);
 
   useEffect(() => {
     if (!notice) return undefined;
@@ -73,17 +90,12 @@ const StoreSettings = () => {
 
   const updateField = (field, value) => {
     setForm((current) => ({ ...current, [field]: value }));
+    if (error) setError("");
     if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }));
-  };
-
-  const persistSettings = (nextSettings) => {
-    setSettings(nextSettings);
-    window.dispatchEvent(new Event("uomo-settings-updated"));
   };
 
   const handleMaintenanceToggle = (checked) => {
     updateField("maintenanceMode", checked);
-    persistSettings({ ...settings, maintenanceMode: checked });
   };
 
   const validate = () => {
@@ -93,6 +105,12 @@ const StoreSettings = () => {
       nextErrors.supportEmail = "Support email is required.";
     } else if (!/^\S+@\S+\.\S+$/.test(form.supportEmail.trim())) {
       nextErrors.supportEmail = "Enter a valid email address.";
+    }
+    if (
+      form.supportPhone.trim() &&
+      !/^[0-9+()\-.\s]{6,}$/.test(form.supportPhone.trim())
+    ) {
+      nextErrors.supportPhone = "Enter a valid support phone number.";
     }
     const threshold = Number(form.freeShippingThreshold);
     if (!Number.isFinite(threshold) || threshold < 0) {
@@ -105,8 +123,9 @@ const StoreSettings = () => {
     return nextErrors;
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
+    if (saving || loading) return;
     const nextErrors = validate();
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
@@ -114,28 +133,43 @@ const StoreSettings = () => {
     const values = {
       storeName: form.storeName.trim(),
       supportEmail: form.supportEmail.trim(),
+      supportPhone: form.supportPhone.trim(),
       freeShippingThreshold: Number(form.freeShippingThreshold) || 0,
       taxRate: Number(form.taxRate) || 0,
       maintenanceMode: Boolean(form.maintenanceMode),
       announcementEnabled: Boolean(form.announcementEnabled),
       announcementText: form.announcementText.trim(),
     };
-    persistSettings(values);
-    appendActivity(
-      "Store settings updated",
-      `${values.storeName} · ${values.maintenanceMode ? "maintenance mode" : "live storefront"}`,
-    );
-    setNotice("Store settings saved.");
+
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await saveStoreSettings(values);
+      setForm(toForm(updated));
+      setNotice("Store settings saved.");
+    } catch (submitError) {
+      setError(submitError?.message || "Unable to save store settings.");
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const confirmReset = () => {
-    const defaults = { ...DEFAULT_SETTINGS };
-    persistSettings(defaults);
-    setForm(toForm(defaults));
-    setErrors({});
-    appendActivity("Store settings reset", "Storefront configuration restored to house defaults");
-    setNotice("Store settings restored to defaults.");
-    setResetOpen(false);
+  const confirmReset = async () => {
+    if (resetting) return;
+    setResetting(true);
+    setError("");
+    try {
+      const updated = await saveStoreSettings({ ...DEFAULT_STORE_SETTINGS });
+      setForm(toForm(updated));
+      setErrors({});
+      setNotice("Store settings restored to defaults.");
+      setResetOpen(false);
+    } catch (resetError) {
+      setError(resetError?.message || "Unable to restore default settings.");
+      setResetOpen(false);
+    } finally {
+      setResetting(false);
+    }
   };
 
   return (
@@ -157,8 +191,9 @@ const StoreSettings = () => {
             <Button
               type="submit"
               form="store-settings-form"
+              disabled={loading || saving}
               className={buttonStyles.primary}
-              btnText="Save changes"
+              btnText={saving ? "Saving..." : "Save changes"}
             />
           </>
         }
@@ -171,6 +206,16 @@ const StoreSettings = () => {
         >
           <FiCheck className="h-4 w-4 shrink-0" />
           <span className="break-words">{notice}</span>
+        </div>
+      ) : null}
+
+      {error ? (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700"
+        >
+          <FiAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span className="min-w-0 break-words">{error}</span>
         </div>
       ) : null}
 
@@ -226,6 +271,24 @@ const StoreSettings = () => {
                 />
                 {errors.supportEmail ? (
                   <p className="mt-1 text-[11px] text-[#C32929]">{errors.supportEmail}</p>
+                ) : null}
+              </div>
+
+              <div className="min-w-0 sm:col-span-2">
+                <label htmlFor="settings-support-phone" className={labelClass}>
+                  Support phone
+                </label>
+                <input
+                  id="settings-support-phone"
+                  type="tel"
+                  value={form.supportPhone}
+                  aria-invalid={Boolean(errors.supportPhone)}
+                  onChange={(event) => updateField("supportPhone", event.target.value)}
+                  placeholder="+1 (212) 555-0148"
+                  className={inputClass}
+                />
+                {errors.supportPhone ? (
+                  <p className="mt-1 text-[11px] text-[#C32929]">{errors.supportPhone}</p>
                 ) : null}
               </div>
             </div>
@@ -318,9 +381,9 @@ const StoreSettings = () => {
               </div>
               <div className="col-span-2 min-w-0 rounded-xl bg-[#F7F5F2] px-3 py-2.5 sm:col-span-1">
                 <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-[#A29B91]">
-                  Persistence
+                  Storage
                 </p>
-                <p className="mt-1 truncate font-semibold text-[#171512]">Local browser</p>
+                <p className="mt-1 truncate font-semibold text-[#171512]">Backend API</p>
               </div>
             </div>
           </Card>
@@ -440,7 +503,7 @@ const StoreSettings = () => {
               </div>
             </div>
             <p className="mt-4 border-t border-[#F0ECE5] pt-3 text-[10px] leading-relaxed text-[#A29B91]">
-              Settings are persisted locally in this browser so changes survive a refresh.
+              Settings are loaded from and saved to the backend so they apply across every browser.
             </p>
           </Card>
         </div>
@@ -448,6 +511,7 @@ const StoreSettings = () => {
         <div className="flex flex-col-reverse gap-2 xl:col-span-3 min-[420px]:flex-row min-[420px]:justify-end">
           <Button
             type="button"
+            disabled={loading || saving || resetting}
             onClick={() => setResetOpen(true)}
             className={`${buttonStyles.secondary} w-full min-[420px]:w-auto`}
             btnText={
@@ -459,8 +523,9 @@ const StoreSettings = () => {
           />
           <Button
             type="submit"
+            disabled={loading || saving}
             className={`${buttonStyles.primary} w-full min-[420px]:w-auto`}
-            btnText="Save changes"
+            btnText={saving ? "Saving..." : "Save changes"}
           />
         </div>
       </form>
@@ -469,7 +534,7 @@ const StoreSettings = () => {
         open={resetOpen}
         title="Restore default settings?"
         message="Store identity, checkout rules and storefront toggles will return to the UOMO house defaults."
-        confirmLabel="Restore defaults"
+        confirmLabel={resetting ? "Restoring..." : "Restore defaults"}
         cancelLabel="Keep current"
         onConfirm={confirmReset}
         onClose={() => setResetOpen(false)}

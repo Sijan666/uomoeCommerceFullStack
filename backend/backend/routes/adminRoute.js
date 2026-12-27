@@ -1,11 +1,12 @@
 const express = require("express");
-const { alluserController, deleteUserController, singleUserController, activeUserController, deactiveUserController, updateUserController, updateCategory, deleteCategory, categoryStatus, createCategoryController } = require("../controllers/adminController");
+const { alluserController, deleteUserController, singleUserController, activeUserController, deactiveUserController, updateUserController, updateCategory, deleteCategory, categoryStatus, createCategoryController, allCategoriesController, allSubCategoriesController, createSubCategoryController, updateSubCategoryController, subCategoryStatusController, deleteSubCategoryController } = require("../controllers/adminController");
 const { getAllReviewsController, deleteReviewController } = require("../controllers/productController");
 const { createCoupon, getAllCoupons, updateCoupon, deleteCoupon, updateCouponStatus } = require("../controllers/couponController");
 const { getAllOrders, updateOrderStatus } = require("../controllers/orderController");
 const { getAnalyticsController, getLowStockProducts } = require("../controllers/analyticsController");
 const { getStoreSettings, updateStoreSettings } = require("../controllers/settingsController");
 const { getNewsletterSubscribers } = require("../controllers/newsletterController");
+const { getContactInquiries, getAppointments } = require("../controllers/clientServiceController");
 const router = express.Router();
 
 /**
@@ -214,6 +215,12 @@ router.patch("/categorystatus/:id", categoryStatus);
  *         description: category created successfully
  */
 router.post("/createcategory", createCategoryController);
+router.get("/categories", allCategoriesController);
+router.get("/subcategories", allSubCategoriesController);
+router.post("/createsubcategory", createSubCategoryController);
+router.post("/updatesubcategory/:id", updateSubCategoryController);
+router.patch("/subcategorystatus/:id", subCategoryStatusController);
+router.delete("/deletesubcategory/:id", deleteSubCategoryController);
 
 /**
  * @swagger
@@ -416,5 +423,8 @@ router.patch("/settings", updateStoreSettings);
  *         description: newsletter subscribers fetched successfully
  */
 router.get("/newsletter", getNewsletterSubscribers);
+
+router.get("/contact-inquiries", getContactInquiries);
+router.get("/appointments", getAppointments);
 
 module.exports = router;

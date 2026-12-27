@@ -7,12 +7,14 @@ import ProductCard from "../ProductCard";
 import { useShop } from "../../context/ShopContext";
 
 const Wishlist = () => {
-  const { products, wishlist, moveWishlistToCart } = useShop();
-  const savedProducts = wishlist
-    .map((id) => products.find((product) => product.id === id))
-    .filter(Boolean);
+  const { wishlist, wishlistProducts, moveWishlistToCart } = useShop();
+  const savedProducts = wishlistProducts;
 
-  const moveAllToBag = () => wishlist.forEach((id) => moveWishlistToCart(id));
+  const moveAllToBag = async () => {
+    for (const product of savedProducts) {
+      await moveWishlistToCart(product.id);
+    }
+  };
 
   return (
     <main className="min-w-0 overflow-x-clip bg-white text-[#171512]">

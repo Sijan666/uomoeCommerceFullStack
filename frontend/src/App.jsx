@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useState } from "react";
+import React, { Suspense, lazy } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { ReactLenis } from "lenis/react";
 import "lenis/dist/lenis.css";
@@ -8,7 +8,6 @@ import Loader from "./components/Loader";
 import Maintenance from "./components/pages/Maintenance";
 import AccessRestricted from "./components/pages/AccessRestricted";
 import { useShop } from "./context/ShopContext";
-import { DEFAULT_SETTINGS, SETTINGS_KEY } from "./components/dashboard/dashboardUtils";
 
 const Home = lazy(() => import("./components/pages/Home"));
 const Error = lazy(() => import("./components/pages/Error"));
@@ -28,49 +27,34 @@ const Wishlist = lazy(() => import("./components/pages/Wishlist"));
 const ReceivedOrder = lazy(() => import("./components/pages/ReceivedOrder"));
 const Login = lazy(() => import("./components/pages/Login"));
 const Register = lazy(() => import("./components/pages/Register"));
+const VerifyEmail = lazy(() => import("./components/pages/VerifyEmail"));
+const ForgotPassword = lazy(() => import("./components/pages/ForgotPassword"));
+const ResetPassword = lazy(() => import("./components/pages/ResetPassword"));
 const Profile = lazy(() => import("./components/pages/Profile"));
 const Tracking = lazy(() => import("./components/pages/Tracking"));
 const Dashboard = lazy(() => import("./components/pages/Dashboard"));
 const ProductDetails = lazy(() => import("./components/pages/ProductDetails"));
-
-const readMaintenanceSettings = () => {
-  if (typeof window === "undefined") return DEFAULT_SETTINGS;
-  try {
-    const raw = window.localStorage.getItem(SETTINGS_KEY);
-    if (raw === null) return DEFAULT_SETTINGS;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object"
-      ? { ...DEFAULT_SETTINGS, ...parsed }
-      : DEFAULT_SETTINGS;
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
-};
+const PaymentResult = lazy(() => import("./components/pages/PaymentResult"));
 
 function App() {
-  const { user: currentUser } = useShop();
+  const { user: currentUser, settings } = useShop();
   const location = useLocation();
-  const [settings, setSettings] = useState(() => readMaintenanceSettings());
-
-  useEffect(() => {
-    const syncSettings = () => setSettings(readMaintenanceSettings());
-    window.addEventListener("storage", syncSettings);
-    window.addEventListener("uomo-settings-updated", syncSettings);
-    return () => {
-      window.removeEventListener("storage", syncSettings);
-      window.removeEventListener("uomo-settings-updated", syncSettings);
-    };
-  }, []);
-
-  const isAdmin =
-    Boolean(currentUser?.email) &&
-    currentUser.email.trim().toLowerCase() === "majharulislamsijan.dev@gmail.com";
+  const isAdmin = currentUser?.backendRole === "admin";
   const pathname = location.pathname;
   const isDashboardRoute = pathname === "/dashboard" || pathname.startsWith("/dashboard/");
+  const isPaymentReturnRoute =
+    pathname === "/checkout/success" ||
+    pathname === "/checkout/failed" ||
+    pathname === "/checkout/cancel";
   const isAlwaysAllowedRoute =
     pathname === "/login" ||
     pathname === "/register" ||
-    pathname.startsWith("/dashboard/");
+    pathname === "/verify-email" ||
+    pathname.startsWith("/verify/") ||
+    pathname === "/forgot-password" ||
+    pathname.startsWith("/reset-password") ||
+    isDashboardRoute ||
+    isPaymentReturnRoute;
   const showMaintenance =
     Boolean(settings.maintenanceMode) && !isAdmin && !isAlwaysAllowedRoute;
 
@@ -98,11 +82,18 @@ function App() {
               <Route path="/comingSoon" element={<ComingSoon />} />
               <Route path="/cart" element={<Cart />} />
               <Route path="/checkout" element={<Checkout />} />
+              <Route path="/checkout/success" element={<PaymentResult status="success" />} />
+              <Route path="/checkout/failed" element={<PaymentResult status="failed" />} />
+              <Route path="/checkout/cancel" element={<PaymentResult status="cancelled" />} />
               <Route path="/wishlist" element={<Wishlist />} />
               <Route path="/shipping" element={<Navigate replace to="/checkout" />} />
               <Route path="/receivedOrder" element={<ReceivedOrder />} />
               <Route path="/login" element={<Login />} />
               <Route path="/register" element={<Register />} />
+              <Route path="/verify-email" element={<VerifyEmail />} />
+              <Route path="/verify/:token" element={<VerifyEmail />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
+              <Route path="/reset-password/:token" element={<ResetPassword />} />
               <Route path="/profile" element={<Profile />} />
               <Route path="/tracking" element={<Tracking />} />
             </Route>

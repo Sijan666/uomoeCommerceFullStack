@@ -4,6 +4,7 @@ import { FiArrowRight, FiCheck, FiHeart, FiLogOut, FiPackage, FiShoppingBag } fr
 import Button from "../Button";
 import Container from "../Container";
 import { useShop } from "../../context/ShopContext";
+import { getErrorMessage } from "../../services/api";
 
 const fieldClass = "mt-1.5 w-full min-w-0 border border-[#DCD7CF] bg-white px-3.5 py-3 text-xs normal-case text-[#171512] outline-none transition-colors focus:border-[#171512]";
 
@@ -44,34 +45,45 @@ const Profile = () => {
     .map((part) => part[0].toUpperCase())
     .join("");
 
-  const handlePersonalSave = (event) => {
+  const handlePersonalSave = async (event) => {
     event.preventDefault();
-    const saved = updateProfile({
-      name: personal.name.trim(),
-      email: personal.email.trim().toLowerCase(),
-      phone: personal.phone.trim(),
-    });
-    setProfileMessage(saved ? "Profile updated ✓" : "That email address is already associated with another account.");
+    setProfileMessage("");
+
+    try {
+      await updateProfile({
+        name: personal.name.trim(),
+        email: personal.email.trim().toLowerCase(),
+        phone: personal.phone.trim(),
+      });
+      setProfileMessage("Profile updated ✓");
+    } catch (error) {
+      setProfileMessage(
+        getErrorMessage(error, "That email address is already associated with another account."),
+      );
+    }
   };
 
-  const handleAddressSave = (event) => {
+  const handleAddressSave = async (event) => {
     event.preventDefault();
-    const saved = updateProfile({
-      address: address.street.trim(),
-      city: address.city.trim(),
-      postalCode: address.postalCode.trim(),
-      country: address.country.trim(),
-    });
-    setAddressMessage(
-      saved
-        ? "Delivery address saved ✓"
-        : "We could not save your delivery address. Please try again.",
-    );
+    setAddressMessage("");
+
+    try {
+      await updateProfile({
+        address: address.street.trim(),
+        city: address.city.trim(),
+        postalCode: address.postalCode.trim(),
+        country: address.country.trim(),
+      });
+      setAddressMessage("Delivery address saved ✓");
+    } catch (error) {
+      setAddressMessage(getErrorMessage(error, "We could not save your delivery address. Please try again."));
+    }
   };
 
-  const handlePasswordSave = (event) => {
+  const handlePasswordSave = async (event) => {
     event.preventDefault();
-    const values = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const values = new FormData(form);
     const currentPassword = String(values.get("currentPassword") || "");
     const newPassword = String(values.get("newPassword") || "");
     const confirmation = String(values.get("confirmPassword") || "");
@@ -85,12 +97,14 @@ const Profile = () => {
       setPasswordError("The new passwords do not match.");
       return;
     }
-    if (!updatePassword(currentPassword, newPassword)) {
-      setPasswordError("The current password could not be verified.");
-      return;
+
+    try {
+      await updatePassword(currentPassword, newPassword);
+      form.reset();
+      setPasswordMessage("Password updated ✓");
+    } catch (error) {
+      setPasswordError(getErrorMessage(error, "The current password could not be verified."));
     }
-    event.currentTarget.reset();
-    setPasswordMessage("Password updated ✓");
   };
 
   const signOut = () => {

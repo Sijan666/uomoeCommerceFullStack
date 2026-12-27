@@ -3,24 +3,21 @@ import { Link, Navigate, useParams } from "react-router-dom";
 import { FiCheck, FiChevronLeft, FiChevronRight, FiShare2 } from "react-icons/fi";
 import { IoHeart, IoHeartOutline, IoStar } from "react-icons/io5";
 import { useShop } from "../../context/ShopContext";
-import { fetchProductById } from "../../services/productApi";
+import { getErrorMessage } from "../../services/api";
+import {
+  createProductReview,
+  fetchProductBySlug,
+  fetchProductReviews,
+} from "../../services/productApi";
 import Button from "../Button";
 import Container from "../Container";
 import Image from "../Image";
 import Loader from "../Loader";
 import ProductCard from "../ProductCard";
 
-const readReviews = (key) => {
-  try {
-    return JSON.parse(localStorage.getItem(key) || "[]");
-  } catch {
-    return [];
-  }
-};
-
 const ProductDetails = () => {
   const { slug } = useParams();
-  const { products, addToCart, toggleWishlist, wishlist } = useShop();
+  const { products, addToCart, toggleWishlist, wishlist, user } = useShop();
   const [fallbackProduct, setFallbackProduct] = useState(null);
   const [isLoadingProduct, setIsLoadingProduct] = useState(false);
   const product =
@@ -38,21 +35,25 @@ const ProductDetails = () => {
   const [selectedColor, setSelectedColor] = useState("");
   const [activeTab, setActiveTab] = useState("description");
   const [added, setAdded] = useState(false);
+  const [cartError, setCartError] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewForm, setReviewForm] = useState({ name: "", headline: "", comment: "" });
-  const [savedReviews, setSavedReviews] = useState([]);
+  const [reviews, setReviews] = useState([]);
+  const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [reviewError, setReviewError] = useState("");
+  const [reviewSuccess, setReviewSuccess] = useState("");
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
   const gallery = useMemo(() => {
     if (!product) return [];
     const images = (product.images || []).filter(Boolean);
     return images.length ? images : [product.thumbnail || product.image].filter(Boolean);
   }, [product]);
-  const reviewKey = product ? `uomo_reviews_${product.id}` : "";
-  const productReviews = Array.isArray(product?.reviews) ? product.reviews : [];
-  const allReviews = [...productReviews, ...savedReviews];
+  const productReviews = reviews;
+  const allReviews = productReviews;
   const averageRating = allReviews.length
     ? allReviews.reduce((sum, review) => sum + Number(review.rating || 0), 0) / allReviews.length
-    : Number(product?.rating || 4.8);
+    : Number(product?.rating || 0);
   const isWishlisted = Boolean(product && wishlist.includes(product.id));
   const category = String(product?.category || "Collection").replaceAll("-", " ");
   const originalPrice = Number(product?.price || 0);
@@ -72,8 +73,7 @@ const ProductDetails = () => {
 
   useEffect(() => {
     let active = true;
-    const idFromSlug = slug?.match(/-(\d+)$/)?.[1] || (slug && /^\d+$/.test(slug) ? slug : null);
-    if (!slug || product || !idFromSlug) {
+    if (!slug || product) {
       setIsLoadingProduct(false);
       return () => {
         active = false;
@@ -81,9 +81,9 @@ const ProductDetails = () => {
     }
 
     setIsLoadingProduct(true);
-    fetchProductById(idFromSlug)
+    fetchProductBySlug(decodeURIComponent(slug))
       .then((item) => {
-        if (active) setFallbackProduct(item);
+        if (active) setFallbackProduct(item?.id ? item : null);
       })
       .catch(() => {
         if (active) setFallbackProduct(null);
@@ -102,24 +102,56 @@ const ProductDetails = () => {
     setQuantity(1);
     setSelectedSize(product?.sizes?.[0] || "Standard");
     setSelectedColor(product?.colors?.[0] || "Obsidian");
-    setSavedReviews(product ? readReviews(`uomo_reviews_${product.id}`) : []);
-  }, [product?.id]);
+    setReviewError("");
+    setReviewSuccess("");
+    setReviewForm({ name: user?.name || "", headline: "", comment: "" });
+  }, [product?.id, user?.name]);
 
   useEffect(() => {
-    if (reviewKey) {
-      try {
-        localStorage.setItem(reviewKey, JSON.stringify(savedReviews));
-      } catch {
-        // suppress quota errors
-      }
+    if (!product?.id) {
+      setReviews([]);
+      return undefined;
     }
-  }, [reviewKey, savedReviews]);
 
-  const handleAddToCart = () => {
+    let active = true;
+    setReviewsLoading(true);
+
+    fetchProductReviews(product.id)
+      .then((response) => {
+        if (active) setReviews(response.reviews);
+      })
+      .catch((error) => {
+        if (active) {
+          setReviews([]);
+          setReviewError(getErrorMessage(error, "We could not load reviews right now."));
+        }
+      })
+      .finally(() => {
+        if (active) setReviewsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [product?.id]);
+
+  const handleAddToCart = async () => {
     if (!product) return;
-    addToCart(product, { size: selectedSize, color: selectedColor, quantity });
-    setAdded(true);
-    window.setTimeout(() => setAdded(false), 1500);
+    setCartError("");
+
+    try {
+      const addedToBag = await addToCart(product, {
+        size: selectedSize,
+        color: selectedColor,
+        quantity,
+      });
+      if (!addedToBag) return;
+      setAdded(true);
+      window.setTimeout(() => setAdded(false), 1500);
+    } catch (error) {
+      setAdded(false);
+      setCartError(getErrorMessage(error, "We could not add this piece to your bag."));
+    }
   };
 
   const handleShare = async () => {
@@ -138,27 +170,44 @@ const ProductDetails = () => {
     window.setTimeout(() => setShareCopied(false), 1500);
   };
 
-  const handleReviewSubmit = (event) => {
+  const handleReviewSubmit = async (event) => {
     event.preventDefault();
-    const formData = new FormData(event.currentTarget);
-    const name = String(formData.get("name") || "").trim();
+    if (!product?.id || reviewSubmitting) return;
+    const form = event.currentTarget;
+    const formData = new FormData(form);
     const headline = String(formData.get("headline") || "").trim();
     const comment = String(formData.get("comment") || "").trim();
-    if (!name || !comment) return;
+    setReviewError("");
+    setReviewSuccess("");
 
-    setSavedReviews((current) => [
-      {
-        id: `${Date.now()}`,
-        reviewerName: name,
-        headline,
-        comment,
+    if (!user) {
+      setReviewError("Please sign in to share a review for this piece.");
+      return;
+    }
+    if (!comment) {
+      setReviewError("Please write a short review before submitting.");
+      return;
+    }
+
+    setReviewSubmitting(true);
+
+    try {
+      await createProductReview({
+        productId: product.id,
         rating: reviewRating,
-        date: new Date().toISOString(),
-      },
-      ...current,
-    ]);
-    setReviewForm({ name: "", headline: "", comment: "" });
-    event.currentTarget.reset();
+        comment,
+        headline,
+      });
+      const refreshed = await fetchProductReviews(product.id);
+      setReviews(refreshed.reviews);
+      setReviewForm((current) => ({ ...current, headline: "", comment: "" }));
+      form.reset();
+      setReviewSuccess("Thank you. Your review has been submitted.");
+    } catch (error) {
+      setReviewError(getErrorMessage(error, "We could not submit your review. Please try again."));
+    } finally {
+      setReviewSubmitting(false);
+    }
   };
 
   if (isLoadingProduct) return <Loader />;
@@ -381,6 +430,11 @@ const ProductDetails = () => {
                 className="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-full bg-[#171512] px-3 py-3.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-white transition-colors duration-200 hover:bg-[#C32929] sm:text-xs"
               />
             </div>
+            {cartError && (
+              <p role="alert" className="text-[11px] leading-relaxed text-[#C32929]">
+                {cartError}
+              </p>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <Button
@@ -480,7 +534,9 @@ const ProductDetails = () => {
                     <span className="text-[#A67C3D]">★</span> {averageRating.toFixed(1)} / 5
                   </p>
                 </div>
-                {allReviews.length ? (
+                {reviewsLoading ? (
+                  <p role="status" className="text-xs leading-relaxed text-[#756F66]">Loading client reviews...</p>
+                ) : allReviews.length ? (
                   <div className="space-y-5">
                     {allReviews.map((review, index) => (
                       <article key={review.id || `${review.reviewerName}-${index}`} className="border-b border-[#E8E4DD] pb-5">
@@ -510,6 +566,8 @@ const ProductDetails = () => {
 
               <form onSubmit={handleReviewSubmit} className="min-w-0 space-y-3">
                 <h2 className="text-base font-medium text-[#171512]">Write a review</h2>
+                {reviewError && <p role="alert" className="border border-[#E8C9C9] bg-[#FFF8F7] px-3 py-2.5 text-xs leading-relaxed text-[#9F1D2B]">{reviewError}</p>}
+                {reviewSuccess && <p role="status" className="border border-[#DCD7CF] bg-[#F7F5F2] px-3 py-2.5 text-xs leading-relaxed text-[#171512]">{reviewSuccess}</p>}
                 <div>
                   <p className="mb-2 text-[10px] font-medium uppercase tracking-[0.16em] text-[#756F66]">Your rating</p>
                   <div className="flex gap-1">
@@ -552,8 +610,9 @@ const ProductDetails = () => {
                 />
                 <Button
                   type="submit"
-                  btnText="Submit review"
-                  className="rounded-full bg-[#171512] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white transition-colors duration-200 hover:bg-[#C32929]"
+                  disabled={reviewSubmitting}
+                  btnText={reviewSubmitting ? "Submitting review..." : "Submit review"}
+                  className="rounded-full bg-[#171512] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60"
                 />
               </form>
             </div>

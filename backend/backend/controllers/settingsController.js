@@ -42,7 +42,12 @@ const updateStoreSettings = async (req, res) => {
             "maintenanceMode",
             "maintenanceMessage",
             "announcementEnabled",
-            "announcementText"
+            "announcementText",
+            "flashSaleEnabled",
+            "flashSaleBadge",
+            "flashSaleTitle",
+            "flashSaleMessage",
+            "flashSaleEndsAt"
         ]
 
         const updates = {}
@@ -73,6 +78,25 @@ const updateStoreSettings = async (req, res) => {
                 })
             }
             updates.taxRate = taxRate
+        }
+
+        if (updates.flashSaleEndsAt !== undefined) {
+            if (!updates.flashSaleEndsAt) {
+                updates.flashSaleEndsAt = null
+            } else {
+                const endsAt = new Date(updates.flashSaleEndsAt)
+                if (Number.isNaN(endsAt.getTime())) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Flash sale end date must be valid"
+                    })
+                }
+                updates.flashSaleEndsAt = endsAt
+            }
+        }
+
+        if (updates.flashSaleEnabled !== undefined) {
+            updates.flashSaleEnabled = Boolean(updates.flashSaleEnabled)
         }
 
         if (!Object.keys(updates).length) {
@@ -122,7 +146,12 @@ const getPublicStoreSettings = async (req, res) => {
                 maintenanceMode: settings.maintenanceMode,
                 maintenanceMessage: settings.maintenanceMessage,
                 announcementEnabled: settings.announcementEnabled,
-                announcementText: settings.announcementText
+                announcementText: settings.announcementText,
+                flashSaleEnabled: settings.flashSaleEnabled,
+                flashSaleBadge: settings.flashSaleBadge,
+                flashSaleTitle: settings.flashSaleTitle,
+                flashSaleMessage: settings.flashSaleMessage,
+                flashSaleEndsAt: settings.flashSaleEndsAt
             }
         })
     } catch (error) {

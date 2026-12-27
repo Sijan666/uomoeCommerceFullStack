@@ -1,552 +1,799 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { fetchCategories, fetchProducts, readCachedProducts } from "../services/productApi";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import {
+  fetchCategories,
+  fetchProducts,
+  slugifyProductTitle as slugify,
+  createAdminProduct,
+  updateAdminProduct,
+  deleteAdminProduct,
+} from "../services/productApi";
+import {
+  changePasswordRequest,
+  fetchCurrentUser,
+  loginRequest,
+  logoutRequest,
+  registerRequest,
+  updateProfileRequest,
+} from "../services/authApi";
+import {
+  addCartItem,
+  fetchCart,
+  removeCartItem,
+  updateCartQuantity,
+  validateCoupon as validateCouponRequest,
+} from "../services/cartApi";
+import {
+  addWishlistItem,
+  fetchWishlist,
+  removeWishlistItem,
+} from "../services/wishlistApi";
+import {
+  cancelUserOrder,
+  createPayment,
+  fetchUserOrders,
+  reorderOrder,
+  retryOrderPayment,
+  verifyPayment,
+} from "../services/orderApi";
+import {
+  fetchAdminOrders,
+  updateAdminOrderStatus,
+  fetchAdminSettings,
+  updateAdminSettings,
+} from "../services/adminApi";
+import { fetchStoreSettings } from "../services/storeApi";
+import { fetchBoutiques } from "../services/clientServiceApi";
+import { normalizeCartSummary, normalizeStoreSettings } from "../services/mappers";
+import { AUTH_EXPIRED_EVENT, getErrorMessage, getToken } from "../services/api";
 import Loader from "../components/Loader";
 
 const ShopContext = createContext(null);
-const USERS_KEY = "uomo_users";
-const CURRENT_USER_KEY = "uomo_current_user";
-const ADMIN_EMAIL = "majharulislamsijan.dev@gmail.com";
-const read = (key, fallback) => {
-  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
-};
-const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
-const normalizeEmail = (value) => String(value || "").trim().toLowerCase();
 
-const createUserId = () => {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `user-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+const EMPTY_CART_SUMMARY = {
+  totalItems: 0,
+  totalQuantity: 0,
+  subtotal: 0,
+  total: 0,
 };
 
-const normalizeUser = (input = {}, existing = {}) => {
-  const source = input && typeof input === "object" ? input : {};
-  const base = existing && typeof existing === "object" ? existing : {};
-  const email = normalizeEmail(source.email ?? base.email);
-  const role = email === ADMIN_EMAIL ? "admin" : "customer";
+const mapWishlist = (items = []) => ({
+  ids: items.map((product) => String(product.id)),
+  products: items,
+});
 
-  return {
-    id: source.id ?? base.id ?? createUserId(),
-    name: String(source.name ?? source.fullName ?? base.name ?? "").trim(),
-    email,
-    password: String(source.password ?? base.password ?? ""),
-    phone: String(source.phone ?? base.phone ?? "").trim(),
-    address: String(source.address ?? source.street ?? base.address ?? "").trim(),
-    city: String(source.city ?? base.city ?? "").trim(),
-    postalCode: String(source.postalCode ?? source.zip ?? base.postalCode ?? "").trim(),
-    country: String(source.country ?? base.country ?? "").trim(),
-    role,
-  };
-};
+const isCustomerAccount = (account) => account?.backendRole === "user";
 
-const normalizeUsers = (list) => {
-  const seenEmails = new Set();
-  return (Array.isArray(list) ? list : []).reduce((result, entry) => {
-    if (!entry || typeof entry !== "object") return result;
-    const normalized = normalizeUser(entry);
-    if (!normalized.email || seenEmails.has(normalized.email)) return result;
-    seenEmails.add(normalized.email);
-    result.push(normalized);
-    return result;
-  }, []);
-};
-
-const readUsers = () => {
-  try {
-    const raw = localStorage.getItem(USERS_KEY);
-    if (raw === null) {
-      write(USERS_KEY, []);
-      return [];
-    }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      write(USERS_KEY, []);
-      return [];
-    }
-    const normalized = normalizeUsers(parsed);
-    if (JSON.stringify(normalized) !== JSON.stringify(parsed)) {
-      write(USERS_KEY, normalized);
-    }
-    return normalized;
-  } catch {
-    write(USERS_KEY, []);
-    return [];
-  }
-};
-
-const readCurrentUser = () => {
-  try {
-    const stored = read(CURRENT_USER_KEY, null);
-    if (!stored || typeof stored !== "object") return null;
-    const normalized = normalizeUser(stored);
-    if (!normalized.email) return null;
-    if (JSON.stringify(normalized) !== JSON.stringify(stored)) {
-      write(CURRENT_USER_KEY, normalized);
-    }
-    return normalized;
-  } catch {
-    return null;
-  }
-};
-const slugify = (value) =>
-  String(value || "")
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
-const ensureUniqueProductSlugs = (items) => {
-  const usedSlugs = new Set();
-
-  return items.map((item) => {
-    const titleSlug = slugify(item.title) || "product";
-    const baseSlug = slugify(item.slug) || titleSlug || `product-${item.id}`;
-    let slug = baseSlug;
-
-    if (usedSlugs.has(slug)) slug = `${titleSlug || "product"}-${item.id}`;
-
-    let suffix = 1;
-    while (usedSlugs.has(slug)) {
-      slug = `${titleSlug || baseSlug}-${item.id}-${suffix}`;
-      suffix += 1;
-    }
-
-    usedSlugs.add(slug);
-    return { ...item, slug };
-  });
-};
-
-const ADMIN_CATALOG_KEY = "uomo_admin_catalog_v1";
-
-const LEGACY_DEMO_ORDER_IDS = new Set([
-  "UOMO-824193",
-  "UOMO-823847",
-  "UOMO-823410",
-  "UOMO-822965",
-  "UOMO-822301",
-  "UOMO-821778",
-]);
-
-const readOrders = () => {
-  const stored = read("uomo_orders", []);
-  if (!Array.isArray(stored)) return [];
-  return stored.filter((order) => !LEGACY_DEMO_ORDER_IDS.has(String(order?.id || "")));
-};
-
-const readAdminCatalog = () => {
-  try {
-    const raw = localStorage.getItem(ADMIN_CATALOG_KEY);
-    if (raw === null) return null;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-};
-
-const normalizeAdminProduct = (input, existing = {}) => {
-  const price = Math.max(0, Number(input.price ?? existing.price) || 0);
-  const discountPercentage = Math.min(
-    95,
-    Math.max(0, Number(input.discountPercentage ?? input.discount ?? existing.discountPercentage) || 0),
-  );
-  const title = String(input.title ?? existing.title ?? "Untitled product").trim() || "Untitled product";
-  const id = input.id ?? existing.id;
-  const sourceImages = Array.isArray(input.images)
-    ? input.images
-    : Array.isArray(existing.images)
-      ? existing.images
-      : [];
-  const imageUrl = String(input.thumbnail ?? input.image ?? "").trim();
-  const images = imageUrl
-    ? [imageUrl, ...sourceImages.filter((image) => image && image !== imageUrl)]
-    : sourceImages;
-  const rawSizes = input.sizes ?? existing.sizes ?? ["S", "M", "L", "XL"];
-  const sizes = Array.isArray(rawSizes)
-    ? rawSizes.map((size) => String(size).trim()).filter(Boolean)
-    : String(rawSizes)
-        .split(",")
-        .map((size) => size.trim())
-        .filter(Boolean);
-
-  return {
-    ...existing,
-    ...input,
-    id,
-    slug: input.slug || existing.slug || `${slugify(title)}-${id}`,
-    title,
-    category: String(input.category ?? existing.category ?? "General").trim() || "General",
-    brand: String(input.brand ?? existing.brand ?? "UOMO").trim() || "UOMO",
-    price,
-    discountPercentage,
-    offerPrice: discountPercentage > 0 ? Number((price * (1 - discountPercentage / 100)).toFixed(2)) : null,
-    stock: Math.max(0, Math.floor(Number(input.stock ?? existing.stock) || 0)),
-    status: input.status || existing.status || "Active",
-    thumbnail: images[0] || existing.thumbnail || "",
-    images,
-    sizes: sizes.length ? sizes : ["S", "M", "L", "XL"],
-    colors: Array.isArray(existing.colors) && existing.colors.length ? existing.colors : ["Black", "White", "Blue"],
-    rating: Number(input.rating ?? existing.rating) || 4.8,
-    description: input.description ?? existing.description ?? "",
-    tags: Array.isArray(input.tags) ? input.tags : existing.tags || [],
-  };
-};
+const isAdminAccount = (account) => account?.backendRole === "admin";
 
 export function ShopProvider({ children }) {
-  const [products, setProducts] = useState(() => {
-    const adminCatalog = readAdminCatalog();
-    return ensureUniqueProductSlugs(adminCatalog ?? readCachedProducts());
-  });
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
-  const [loading, setLoading] = useState(products.length === 0);
-  const [cart, setCart] = useState(() =>
-    read("uomo_cart", []).map((item) => ({
-      ...item,
-      slug: slugify(item.slug || item.title) || `product-${item.id}`,
-    })),
-  );
-  const [wishlist, setWishlist] = useState(() => read("uomo_wishlist", []));
-  const [coupon, setCoupon] = useState(() => read("uomo_coupon", null));
-  const [shipping, setShipping] = useState(() => {
-    const saved = read("uomo_shipping", "Complimentary Standard");
-    if (["Free", "Complimentary Standard"].includes(saved)) return "Standard Atelier Delivery";
-    if (["Flat Rate", "Express Courier"].includes(saved)) return "Global Express Courier";
-    if (["Local Pickup", "Same-Day Concierge"].includes(saved)) return "Private Same-Day Concierge";
-    return saved;
-  });
-  const [user, setUser] = useState(() => readCurrentUser());
-  const [orders, setOrders] = useState(readOrders);
+  const [boutiques, setBoutiques] = useState([]);
+  const [settings, setSettings] = useState(() => normalizeStoreSettings({}));
+  const [loading, setLoading] = useState(true);
+  const [cart, setCart] = useState([]);
+  const [cartSummary, setCartSummary] = useState(EMPTY_CART_SUMMARY);
+  const [wishlistProducts, setWishlistProducts] = useState([]);
+  const [coupon, setCoupon] = useState(null);
+  const [couponDetails, setCouponDetails] = useState(null);
+  const [shipping, setShipping] = useState("Standard Atelier Delivery");
+  const [user, setUser] = useState(null);
+  const [orders, setOrders] = useState([]);
+  const cartQueueRef = useRef(Promise.resolve());
+  const wishlistQueueRef = useRef(Promise.resolve());
+  const sessionVersionRef = useRef(0);
 
-  useEffect(() => {
-    let active = true;
-    Promise.allSettled([fetchProducts(), fetchCategories()]).then(([productResult, categoryResult]) => {
-      if (!active) return;
-      const adminCatalog = readAdminCatalog();
-      if (adminCatalog) {
-        setProducts(ensureUniqueProductSlugs(adminCatalog));
-      } else if (productResult.status === "fulfilled") {
-        setProducts(ensureUniqueProductSlugs(productResult.value));
-      } else if (!products.length) {
-        setProducts(ensureUniqueProductSlugs(readCachedProducts()));
-      }
-      if (categoryResult.status === "fulfilled") setCategories(categoryResult.value);
-      setLoading(false);
-    });
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    if (!products.length) return;
-
-    setCart((current) =>
-      current.map((item) => {
-        const product = products.find((entry) => String(entry.id) === String(item.id));
-        const fallbackSlug = `${slugify(item.title)}-${item.id}`;
-        return {
-          ...item,
-          slug: product?.slug || slugify(item.slug || item.title) || fallbackSlug,
-        };
-      }),
-    );
-  }, [products]);
-
-  useEffect(() => { write("uomo_cart", cart); }, [cart]);
-  useEffect(() => { write("uomo_wishlist", wishlist); }, [wishlist]);
-  useEffect(() => { write("uomo_coupon", coupon); }, [coupon]);
-  useEffect(() => { write("uomo_shipping", shipping); }, [shipping]);
-  useEffect(() => { write("uomo_orders", orders); }, [orders]);
-  useEffect(() => {
-    readUsers();
-  }, []);
-
-  const addToCart = useCallback((item, options = {}) => {
-    const entry = {
-      id: item.id,
-      slug:
-        item.slug ||
-        products.find((product) => String(product.id) === String(item.id))?.slug ||
-        `${slugify(item.title) || "product"}-${item.id}`,
-      title: item.title,
-      price: Number(item.offerPrice ?? item.price) || 0,
-      image: item.thumbnail || item.image || item.productImg || "",
-      size: options.size || item.sizes?.[0] || "M",
-      color: options.color || item.colors?.[0] || "Black",
-      quantity: Math.max(1, Number(options.quantity) || 1),
-    };
-    setCart((current) => {
-      const found = current.find((row) => row.id === entry.id && row.size === entry.size && row.color === entry.color);
-      return found ? current.map((row) => (row === found ? { ...row, quantity: row.quantity + entry.quantity } : row)) : [...current, entry];
-    });
-  }, [products]);
-
-  const changeQuantity = useCallback(
-    (id, delta, size, color) =>
-      setCart((current) =>
-        current
-          .map((row) =>
-            row.id === id && (size == null || row.size === size) && (color == null || row.color === color)
-              ? { ...row, quantity: row.quantity + delta }
-              : row
-          )
-          .filter((row) => row.quantity > 0)
-      ),
-    []
-  );
-
-  const removeFromCart = useCallback(
-    (id, size, color) =>
-      setCart((current) =>
-        current.filter(
-          (row) => !(row.id === id && (size == null || row.size === size) && (color == null || row.color === color))
-        )
-      ),
-    []
-  );
-
-  const applyCoupon = useCallback((code) => {
-    const normalized = code.trim().toUpperCase();
-    if (["SAVE10", "UOMO15", "UOMO20"].includes(normalized)) {
-      setCoupon(normalized);
-      return true;
-    }
-    setCoupon(null);
-    return false;
-  }, []);
-
-  const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const discountRate = coupon === "SAVE10" ? 0.1 : coupon === "UOMO15" ? 0.15 : coupon === "UOMO20" ? 0.2 : 0;
-  const discount = subtotal * discountRate;
+  const subtotal = Number(cartSummary.subtotal) || 0;
+  const discount = Number(couponDetails?.discount) || 0;
+  const shippingThreshold = Number(settings.freeShippingThreshold) || 150;
   const shippingCost =
-    shipping === "Standard Atelier Delivery"
-      ? subtotal >= 150
+    shipping === "Standard Atelier Delivery" || shipping === "Free"
+      ? subtotal >= shippingThreshold
         ? 0
         : 10
-      : shipping === "Global Express Courier"
+      : shipping === "Global Express Courier" || shipping === "Express Courier"
         ? subtotal >= 250
           ? 0
           : 15
-        : shipping === "Private Same-Day Concierge"
+        : shipping === "Private Same-Day Concierge" ||
+            shipping === "Same-Day Concierge"
           ? 25
-          : shipping === "Express Courier"
-            ? 15
-            : shipping === "Same-Day Concierge"
-              ? 25
-              : 0;
+          : 0;
   const total = Math.max(0, subtotal - discount + shippingCost);
+  const wishlist = useMemo(
+    () => mapWishlist(wishlistProducts).ids,
+    [wishlistProducts],
+  );
+
+  const redirectToLogin = useCallback(() => {
+    const from = `${location.pathname}${location.search}`;
+    navigate("/login", { state: { from } });
+  }, [location.pathname, location.search, navigate]);
+
+  const applyCartState = useCallback((data) => {
+    setCart(data.items);
+    setCartSummary(data.summary);
+  }, []);
+
+  const clearCoupon = useCallback(() => {
+    setCoupon(null);
+    setCouponDetails(null);
+  }, []);
+
+  const clearCommerceState = useCallback(() => {
+    setCart([]);
+    setCartSummary(EMPTY_CART_SUMMARY);
+    setWishlistProducts([]);
+    setOrders([]);
+    clearCoupon();
+  }, [clearCoupon]);
+
+  const refreshProducts = useCallback(async () => {
+    const [productResult, categoryResult] = await Promise.allSettled([
+      fetchProducts(),
+      fetchCategories(),
+    ]);
+
+    if (productResult.status === "fulfilled") {
+      setProducts(productResult.value);
+    }
+    if (categoryResult.status === "fulfilled") {
+      setCategories(categoryResult.value);
+    }
+
+    return productResult.status === "fulfilled" ? productResult.value : [];
+  }, []);
+
+  const refreshSettings = useCallback(async () => {
+    const nextSettings = await fetchStoreSettings();
+    setSettings(nextSettings);
+    return nextSettings;
+  }, []);
+
+  const refreshBoutiques = useCallback(async () => {
+    const nextBoutiques = await fetchBoutiques();
+    setBoutiques(nextBoutiques);
+    return nextBoutiques;
+  }, []);
+
+  const refreshOrders = useCallback(
+    async (account = user) => {
+      if (!account) {
+        setOrders([]);
+        return [];
+      }
+
+      try {
+        const nextOrders = isAdminAccount(account)
+          ? await fetchAdminOrders()
+          : isCustomerAccount(account)
+            ? await fetchUserOrders()
+            : [];
+        setOrders(nextOrders);
+        return nextOrders;
+      } catch (error) {
+        if (account === user) setOrders([]);
+        throw error;
+      }
+    },
+    [user],
+  );
+
+  const loadWishlist = useCallback(async () => {
+    const items = await fetchWishlist();
+    setWishlistProducts(items);
+    return mapWishlist(items);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const version = ++sessionVersionRef.current;
+
+    const bootstrap = async () => {
+      const [productResult, categoryResult, settingsResult, boutiqueResult] =
+        await Promise.allSettled([
+          fetchProducts(),
+          fetchCategories(),
+          fetchStoreSettings(),
+          fetchBoutiques(),
+        ]);
+
+      if (!active) return;
+
+      if (productResult.status === "fulfilled") setProducts(productResult.value);
+      if (categoryResult.status === "fulfilled") setCategories(categoryResult.value);
+      if (settingsResult.status === "fulfilled") setSettings(settingsResult.value);
+      if (boutiqueResult.status === "fulfilled") setBoutiques(boutiqueResult.value);
+
+      if (getToken()) {
+        try {
+          const account = await fetchCurrentUser();
+          if (!active || version !== sessionVersionRef.current) return;
+          setUser(account);
+
+          const [cartResult, wishlistResult, ordersResult] = await Promise.allSettled([
+            isCustomerAccount(account)
+              ? fetchCart(account.id)
+              : Promise.resolve({ items: [], summary: EMPTY_CART_SUMMARY }),
+            isCustomerAccount(account) ? fetchWishlist() : Promise.resolve([]),
+            isAdminAccount(account)
+              ? fetchAdminOrders()
+              : isCustomerAccount(account)
+                ? fetchUserOrders()
+                : Promise.resolve([]),
+          ]);
+
+          if (!active || version !== sessionVersionRef.current) return;
+
+          if (cartResult.status === "fulfilled") {
+            applyCartState({
+              items: cartResult.value.items,
+              summary: cartResult.value.summary,
+            });
+          }
+          if (wishlistResult.status === "fulfilled") {
+            setWishlistProducts(wishlistResult.value);
+          }
+          if (ordersResult.status === "fulfilled") {
+            setOrders(ordersResult.value);
+          }
+        } catch {
+          if (active && version === sessionVersionRef.current) {
+            logoutRequest();
+            setUser(null);
+            clearCommerceState();
+          }
+        }
+      }
+
+      if (active) setLoading(false);
+    };
+
+    bootstrap();
+
+    return () => {
+      active = false;
+    };
+  }, [applyCartState, clearCommerceState]);
+
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      sessionVersionRef.current += 1;
+      setUser(null);
+      clearCommerceState();
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired);
+  }, [clearCommerceState]);
+
+  const requireCustomer = useCallback(() => {
+    if (!user) {
+      redirectToLogin();
+      return false;
+    }
+    if (!isCustomerAccount(user)) {
+      return false;
+    }
+    return true;
+  }, [redirectToLogin, user]);
+
+  const loadAccountCommerce = useCallback(
+    async (account) => {
+      if (!account) {
+        clearCommerceState();
+        return;
+      }
+
+      const [cartResult, wishlistResult, ordersResult] = await Promise.allSettled([
+        isCustomerAccount(account)
+          ? fetchCart(account.id)
+          : Promise.resolve({ items: [], summary: EMPTY_CART_SUMMARY }),
+        isCustomerAccount(account) ? fetchWishlist() : Promise.resolve([]),
+        isAdminAccount(account)
+          ? fetchAdminOrders()
+          : isCustomerAccount(account)
+            ? fetchUserOrders()
+            : Promise.resolve([]),
+      ]);
+
+      if (cartResult.status === "fulfilled") {
+        applyCartState({
+          items: cartResult.value.items,
+          summary: cartResult.value.summary,
+        });
+      } else {
+        setCart([]);
+        setCartSummary(EMPTY_CART_SUMMARY);
+      }
+
+      if (wishlistResult.status === "fulfilled") {
+        setWishlistProducts(wishlistResult.value);
+      } else {
+        setWishlistProducts([]);
+      }
+
+      if (ordersResult.status === "fulfilled") {
+        setOrders(ordersResult.value);
+      } else {
+        setOrders([]);
+      }
+    },
+    [applyCartState, clearCommerceState],
+  );
+
+  const runCartMutation = useCallback(
+    (operation, { clearPromo = true } = {}) => {
+      const task = cartQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          if (!user || !isCustomerAccount(user)) {
+            throw new Error("Sign in with a customer account to manage your bag.");
+          }
+
+          const result = await operation(user);
+          const nextCart = await fetchCart(user.id);
+          applyCartState(nextCart);
+          if (clearPromo) clearCoupon();
+          return result;
+        });
+
+      cartQueueRef.current = task.catch(() => {});
+      return task;
+    },
+    [applyCartState, clearCoupon, user],
+  );
+
+  const refreshCart = useCallback(async () => {
+    if (!user || !isCustomerAccount(user) || !getToken()) {
+      setCart([]);
+      setCartSummary(EMPTY_CART_SUMMARY);
+      return { items: [], summary: EMPTY_CART_SUMMARY };
+    }
+
+    const data = await fetchCart(user.id);
+    applyCartState(data);
+    return data;
+  }, [applyCartState, user]);
+
+  const addToCart = useCallback(
+    async (item, options = {}) => {
+      if (!requireCustomer()) return false;
+
+      const productId = item?.id || item?.productId || item?._id;
+      if (!productId) return false;
+
+      const quantity = Math.max(1, Math.floor(Number(options.quantity) || 1));
+
+      try {
+        await runCartMutation(() => addCartItem(productId, quantity));
+        return true;
+      } catch (error) {
+        throw error;
+      }
+    },
+    [requireCustomer, runCartMutation],
+  );
+
+  const changeQuantity = useCallback(
+    async (id, delta, size, color) => {
+      if (!requireCustomer()) return false;
+
+      const row = cart.find(
+        (item) =>
+          String(item.id) === String(id) &&
+          (size == null || item.size === size) &&
+          (color == null || item.color === color),
+      ) || cart.find((item) => String(item.id) === String(id));
+
+      if (!row?.cartId) return false;
+
+      const amount = Math.abs(Number(delta) || 1);
+      const type = Number(delta) >= 0 ? "plus" : "minus";
+
+      try {
+        await runCartMutation(() => updateCartQuantity(row.cartId, type, amount));
+        return true;
+      } catch (error) {
+        console.error(getErrorMessage(error, "Could not update bag quantity."));
+        return false;
+      }
+    },
+    [cart, requireCustomer, runCartMutation],
+  );
+
+  const removeFromCart = useCallback(
+    async (id, size, color) => {
+      if (!requireCustomer()) return false;
+
+      const row = cart.find(
+        (item) =>
+          String(item.id) === String(id) &&
+          (size == null || item.size === size) &&
+          (color == null || item.color === color),
+      ) || cart.find((item) => String(item.id) === String(id));
+
+      if (!row?.cartId) return false;
+
+      try {
+        await runCartMutation(() => removeCartItem(row.cartId));
+        return true;
+      } catch (error) {
+        console.error(getErrorMessage(error, "Could not remove item from bag."));
+        return false;
+      }
+    },
+    [cart, requireCustomer, runCartMutation],
+  );
+
+  const applyCoupon = useCallback(
+    async (rawCode) => {
+      const code = String(rawCode || "").trim().toUpperCase();
+
+      if (!code) {
+        clearCoupon();
+        return { ok: true, message: "" };
+      }
+
+      if (!requireCustomer()) {
+        return { ok: false, message: "Sign in with a customer account to apply an offer." };
+      }
+
+      if (!cart.length) {
+        return { ok: false, message: "Add a piece to your bag before applying an offer." };
+      }
+
+      try {
+        await cartQueueRef.current.catch(() => {});
+        const result = await validateCouponRequest(code);
+        setCoupon(result.code);
+        setCouponDetails(result);
+        return { ok: true, message: `${result.code} applied to your order.`, data: result };
+      } catch (error) {
+        clearCoupon();
+        return {
+          ok: false,
+          message: getErrorMessage(error, "That promo code could not be applied."),
+        };
+      }
+    },
+    [cart.length, clearCoupon, requireCustomer],
+  );
+
+  const updateWishlistState = useCallback((items) => {
+    setWishlistProducts(items);
+    return mapWishlist(items);
+  }, []);
+
+  const runWishlistMutation = useCallback(
+    (operation) => {
+      const task = wishlistQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          if (!user || !isCustomerAccount(user)) {
+            throw new Error("Sign in with a customer account to save pieces.");
+          }
+          const items = await operation();
+          return updateWishlistState(items);
+        });
+
+      wishlistQueueRef.current = task.catch(() => {});
+      return task;
+    },
+    [updateWishlistState, user],
+  );
 
   const toggleWishlist = useCallback(
-    (id) => setWishlist((current) => (current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id])),
-    []
+    async (productId) => {
+      if (!requireCustomer() || !productId) return false;
+
+      const alreadySaved = wishlistProducts.some(
+        (product) => String(product.id) === String(productId),
+      );
+
+      try {
+        await runWishlistMutation(() =>
+          alreadySaved
+            ? removeWishlistItem(productId)
+            : addWishlistItem(productId),
+        );
+        return true;
+      } catch (error) {
+        console.error(getErrorMessage(error, "Could not update your wishlist."));
+        return false;
+      }
+    },
+    [requireCustomer, runWishlistMutation, wishlistProducts],
   );
 
   const moveWishlistToCart = useCallback(
-    (id) => {
-      const product = products.find((item) => item.id === id);
-      if (product) {
-        addToCart(product);
-        setWishlist((current) => current.filter((entry) => entry !== id));
+    async (productId) => {
+      if (!requireCustomer()) return false;
+
+      const product =
+        wishlistProducts.find((entry) => String(entry.id) === String(productId)) ||
+        products.find((entry) => String(entry.id) === String(productId));
+
+      if (!product) return false;
+
+      try {
+        await addToCart(product, { quantity: 1 });
+        await runWishlistMutation(() => removeWishlistItem(productId));
+        return true;
+      } catch (error) {
+        console.error(getErrorMessage(error, "Could not move the piece to your bag."));
+        return false;
       }
     },
-    [products, addToCart]
+    [
+      addToCart,
+      products,
+      requireCustomer,
+      runWishlistMutation,
+      wishlistProducts,
+    ],
   );
 
-  const applyCurrentUser = useCallback((nextUser) => {
-    if (nextUser) {
-      write(CURRENT_USER_KEY, nextUser);
-    } else {
-      localStorage.removeItem(CURRENT_USER_KEY);
-    }
-    setUser(nextUser);
-  }, []);
-
-  const register = useCallback(
-    (details = {}) => {
-      const email = normalizeEmail(details.email);
-      if (!email) return null;
-      const users = readUsers();
-      if (users.some((account) => account.email === email)) return null;
-      const next = normalizeUser({
-        id: createUserId(),
-        name: details.name,
-        email,
-        password: details.password,
-        phone: details.phone,
-        address: "",
-        city: "",
-        postalCode: "",
-        country: "",
-        role: email === ADMIN_EMAIL ? "admin" : "customer",
-      });
-      write(USERS_KEY, [...users, next]);
-      applyCurrentUser(next);
-      return next;
-    },
-    [applyCurrentUser],
-  );
+  const register = useCallback((details = {}) => registerRequest(details), []);
 
   const login = useCallback(
-    (email, password) => {
-      const normalizedEmail = normalizeEmail(email);
-      const users = readUsers();
-      const match = users.find(
-        (account) => account.email === normalizedEmail && account.password === password,
-      );
-      if (!match) return null;
-      applyCurrentUser(match);
-      return match;
+    async (email, password) => {
+      const account = await loginRequest(email, password);
+      const version = ++sessionVersionRef.current;
+      setUser(account);
+      await loadAccountCommerce(account);
+
+      if (version !== sessionVersionRef.current) {
+        throw new Error("Your session changed while signing in. Please try again.");
+      }
+
+      return account;
     },
-    [applyCurrentUser],
+    [loadAccountCommerce],
   );
 
   const logout = useCallback(() => {
-    applyCurrentUser(null);
-  }, [applyCurrentUser]);
+    sessionVersionRef.current += 1;
+    logoutRequest();
+    setUser(null);
+    clearCommerceState();
+  }, [clearCommerceState]);
 
-  const updateProfile = useCallback(
-    (details = {}) => {
-      if (!user?.email) return false;
-      const users = readUsers();
-      const currentEmail = normalizeEmail(user.email);
-      const nextEmail = normalizeEmail(details.email ?? currentEmail);
-      if (!nextEmail) return false;
-      if (
-        users.some(
-          (account) => account.email === nextEmail && account.email !== currentEmail,
-        )
-      ) {
-        return false;
-      }
-      const existing = users.find((account) => account.email === currentEmail);
-      if (!existing) return false;
+  const updateProfile = useCallback(async (details = {}) => {
+    const updated = await updateProfileRequest(details);
+    setUser(updated);
+    return updated;
+  }, []);
 
-      const changes = {};
-      ["name", "phone", "address", "city", "postalCode", "country"].forEach((field) => {
-        if (details[field] !== undefined) changes[field] = details[field];
-      });
-      const updated = normalizeUser(
-        { ...existing, ...changes, email: nextEmail },
-        existing,
-      );
-      write(
-        USERS_KEY,
-        users.map((account) => (account.email === currentEmail ? updated : account)),
-      );
-      applyCurrentUser(updated);
-      return true;
-    },
-    [user, applyCurrentUser],
-  );
-
-  const updatePassword = useCallback(
-    (currentPassword, newPassword) => {
-      if (!user?.email) return false;
-      const users = readUsers();
-      const email = normalizeEmail(user.email);
-      const index = users.findIndex((account) => account.email === email);
-      if (index < 0 || users[index].password !== currentPassword || !newPassword) {
-        return false;
-      }
-      const updated = normalizeUser(
-        { ...users[index], password: newPassword },
-        users[index],
-      );
-      write(
-        USERS_KEY,
-        users.map((account, accountIndex) => (accountIndex === index ? updated : account)),
-      );
-      applyCurrentUser(updated);
-      return true;
-    },
-    [user, applyCurrentUser],
-  );
-
-  const placeOrder = useCallback(
-    (details = {}) => {
-      if (!cart.length) return null;
-      const order = {
-        ...details,
-        id: `UOMO-${Math.floor(100000 + Math.random() * 900000)}`,
-        status: "Order Confirmed",
-        items: cart,
-        subtotal: Number(details.merchandiseSubtotal ?? subtotal),
-        coupon: details.coupon ?? coupon,
-        discount: Number(details.promoSavings ?? discount),
-        shipping: details.shipping || shipping,
-        shippingCost: Number(details.shippingCost ?? shippingCost),
-        total: Number(details.total ?? total),
-        createdAt: new Date().toISOString(),
-      };
-      setOrders((current) => [order, ...current]);
-      setCart([]);
-      setCoupon(null);
-      return order;
-    },
-    [cart, subtotal, coupon, discount, shipping, shippingCost, total]
-  );
+  const updatePassword = useCallback(async (currentPassword, newPassword) => {
+    await changePasswordRequest(currentPassword, newPassword, newPassword);
+    return true;
+  }, []);
 
   const findOrder = useCallback(
-    (id) => orders.find((order) => order.id.toLowerCase() === String(id).trim().toLowerCase()) || null,
-    [orders]
+    (id) => {
+      const needle = String(id || "").trim().toLowerCase();
+      if (!needle) return null;
+      return (
+        orders.find(
+          (order) =>
+            String(order.id).toLowerCase() === needle ||
+            String(order.tran_id || "").toLowerCase() === needle,
+        ) || null
+      );
+    },
+    [orders],
+  );
+
+  const verifyOrderPayment = useCallback(
+    async (tranId) => {
+      if (!requireCustomer()) {
+        throw new Error("Sign in to verify this payment.");
+      }
+      if (!tranId) throw new Error("Missing payment transaction reference.");
+
+      const result = await verifyPayment(tranId, user.id);
+      await Promise.allSettled([refreshOrders(user), refreshCart()]);
+      return result;
+    },
+    [refreshCart, refreshOrders, requireCustomer, user],
+  );
+
+  const redirectToPayment = useCallback((paymentUrl) => {
+    if (!paymentUrl) {
+      throw new Error("The payment gateway did not return a checkout URL.");
+    }
+    window.location.assign(paymentUrl);
+  }, []);
+
+  const startPayment = useCallback(
+    async (details = {}) => {
+      if (!requireCustomer()) {
+        throw new Error("Sign in with a customer account to complete checkout.");
+      }
+      if (!cart.length) {
+        throw new Error("Your bag is empty.");
+      }
+
+      const address = details.shippingAddress || {};
+      const payload = {
+        desc: details.desc || `UOMO order · ${cartSummary.totalQuantity || cart.length} pieces`,
+        cus_name: String(details.fullName || user.name || "").trim(),
+        cus_email: String(details.email || user.email || "").trim().toLowerCase(),
+        cus_add1: String(address.street || user.address || "").trim(),
+        cus_add2: String(address.apartment || "").trim(),
+        cus_city: String(address.city || user.city || "").trim(),
+        cus_state: String(address.state || address.city || user.city || "").trim(),
+        cus_postcode: String(address.postalCode || user.postalCode || "").trim(),
+        cus_phone: String(details.phone || user.phone || "").trim(),
+        coupon: coupon || undefined,
+        paymentMethod: details.paymentMethod || "Credit / Debit Card",
+        shippingCost: Number(details.shippingCost ?? shippingCost) || 0,
+        tax: 0,
+        shippingAddress: {
+          street: String(address.street || user.address || "").trim(),
+          apartment: String(address.apartment || "").trim(),
+          city: String(address.city || user.city || "").trim(),
+          postalCode: String(address.postalCode || user.postalCode || "").trim(),
+          country: String(address.country || user.country || "").trim(),
+        },
+      };
+
+      const result = await createPayment(payload);
+      try {
+        await refreshOrders(user);
+      } catch {
+        // Payment redirect should not be blocked by order list refresh.
+      }
+      redirectToPayment(result.paymentUrl);
+      return result;
+    },
+    [
+      cart.length,
+      cartSummary.totalQuantity,
+      coupon,
+      redirectToPayment,
+      refreshOrders,
+      requireCustomer,
+      shippingCost,
+      user,
+    ],
+  );
+
+  const retryPayment = useCallback(
+    async (orderId) => {
+      if (!requireCustomer()) {
+        throw new Error("Sign in to retry payment.");
+      }
+      const order = orders.find((entry) => String(entry.id) === String(orderId));
+      if (!order) throw new Error("Order not found.");
+
+      const address = order.shippingAddress || {};
+      const result = await retryOrderPayment(orderId, {
+        desc: order.desc || `UOMO order ${order.id}`,
+        cus_name: order.fullName || user.name || "",
+        cus_email: order.email || user.email || "",
+        cus_add1: address.street || user.address || "",
+        cus_add2: address.apartment || "",
+        cus_city: address.city || user.city || "",
+        cus_state: address.city || user.city || "",
+        cus_postcode: address.postalCode || user.postalCode || "",
+        cus_phone: order.phone || user.phone || "",
+        paymentMethod: order.paymentMethod || "Credit / Debit Card",
+      });
+
+      try {
+        await refreshOrders(user);
+      } catch {
+        // Payment redirect should not be blocked by order list refresh.
+      }
+      redirectToPayment(result.paymentUrl);
+      return result;
+    },
+    [orders, redirectToPayment, refreshOrders, requireCustomer, user],
+  );
+
+  const cancelOrder = useCallback(
+    async (orderId) => {
+      if (!requireCustomer()) throw new Error("Sign in to cancel an order.");
+      const updated = await cancelUserOrder(orderId);
+      setOrders((current) =>
+        current.map((order) => (String(order.id) === String(orderId) ? updated : order)),
+      );
+      return updated;
+    },
+    [requireCustomer],
+  );
+
+  const reorder = useCallback(
+    async (orderId) => {
+      if (!requireCustomer()) throw new Error("Sign in to reorder.");
+      const result = await reorderOrder(orderId);
+      await refreshCart();
+      return result;
+    },
+    [refreshCart, requireCustomer],
   );
 
   const adminAddProduct = useCallback(
-    (input) => {
-      const nextId = products.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
-      const created = normalizeAdminProduct({ ...input, id: nextId, slug: input.slug || `${slugify(input.title)}-${nextId}` }, { id: nextId });
-      const next = ensureUniqueProductSlugs([created, ...products]);
-      write(ADMIN_CATALOG_KEY, next);
-      setProducts(next);
+    async (payload) => {
+      const created = await createAdminProduct(payload);
+      setProducts((current) => [
+        created,
+        ...current.filter((product) => String(product.id) !== String(created.id)),
+      ]);
+      await refreshProducts();
       return created;
     },
-    [products],
+    [refreshProducts],
   );
 
   const adminUpdateProduct = useCallback(
-    (id, updates) => {
-      let updated = null;
-      const next = ensureUniqueProductSlugs(
-        products.map((product) => {
-          if (String(product.id) !== String(id)) return product;
-          updated = normalizeAdminProduct(updates, product);
-          return updated;
-        }),
-      );
-      if (!updated) return null;
-      write(ADMIN_CATALOG_KEY, next);
-      setProducts(next);
-      return updated;
+    async (id, updates) => {
+      await updateAdminProduct(id, updates);
+      const refreshed = await refreshProducts();
+      return refreshed.find((product) => String(product.id) === String(id)) || null;
     },
-    [products],
+    [refreshProducts],
   );
 
   const adminBulkUpdateProducts = useCallback(
-    (ids, updates) => {
-      const idSet = new Set(ids.map(String));
-      const next = ensureUniqueProductSlugs(
-        products.map((product) => {
-          if (!idSet.has(String(product.id))) return product;
-          return normalizeAdminProduct(updates, product);
-        }),
+    async (ids, updates) => {
+      const targets = ids
+        .map((id) => products.find((product) => String(product.id) === String(id)))
+        .filter(Boolean);
+
+      await Promise.all(
+        targets.map((product) => updateAdminProduct(product.id, updates)),
       );
-      write(ADMIN_CATALOG_KEY, next);
-      setProducts(next);
+      return refreshProducts();
     },
-    [products],
+    [products, refreshProducts],
   );
 
   const adminDeleteProduct = useCallback(
-    (id) => {
-      const next = products.filter((product) => String(product.id) !== String(id));
-      write(ADMIN_CATALOG_KEY, next);
-      setProducts(next);
+    async (id) => {
+      await deleteAdminProduct(id);
+      setProducts((current) =>
+        current.filter((product) => String(product.id) !== String(id)),
+      );
+      return true;
     },
-    [products],
+    [],
   );
 
-  const adminUpdateOrder = useCallback((id, updates) => {
-    setOrders((current) =>
-      current.map((order) => (String(order.id) === String(id) ? { ...order, ...updates } : order)),
-    );
+  const adminUpdateOrder = useCallback(
+    async (id, updates = {}) => {
+      if (updates.status === undefined) return null;
+      const updated = await updateAdminOrderStatus(id, updates.status);
+      setOrders((current) =>
+        current.map((order) => (String(order.id) === String(id) ? updated : order)),
+      );
+      return updated;
+    },
+    [],
+  );
+
+  const saveStoreSettings = useCallback(async (updates) => {
+    const updated = await updateAdminSettings(updates);
+    setSettings(updated);
+    return updated;
+  }, []);
+
+  const loadAdminSettings = useCallback(async () => {
+    const currentSettings = await fetchAdminSettings();
+    setSettings(currentSettings);
+    return currentSettings;
   }, []);
 
   const value = useMemo(
@@ -554,10 +801,13 @@ export function ShopProvider({ children }) {
       products,
       loading,
       categories,
+      boutiques,
+      settings,
       cart,
       wishlist,
+      wishlistProducts,
       wishlistCount: wishlist.length,
-      cartCount: cart.reduce((sum, item) => sum + item.quantity, 0),
+      cartCount: Number(cartSummary.totalQuantity) || 0,
       subtotal,
       coupon,
       discount,
@@ -566,6 +816,14 @@ export function ShopProvider({ children }) {
       total,
       user,
       orders,
+      refreshProducts,
+      refreshSettings,
+      refreshBoutiques,
+      refreshOrders,
+      refreshCart,
+      refreshWishlist: loadWishlist,
+      saveStoreSettings,
+      loadAdminSettings,
       adminAddProduct,
       adminUpdateProduct,
       adminBulkUpdateProducts,
@@ -585,15 +843,24 @@ export function ShopProvider({ children }) {
       logout,
       updateProfile,
       updatePassword,
-      placeOrder,
+      startPayment,
+      placeOrder: startPayment,
+      verifyOrderPayment,
+      retryPayment,
+      cancelOrder,
+      reorder,
       findOrder,
     }),
     [
       products,
       loading,
       categories,
+      boutiques,
+      settings,
       cart,
       wishlist,
+      wishlistProducts,
+      cartSummary.totalQuantity,
       subtotal,
       coupon,
       discount,
@@ -602,6 +869,14 @@ export function ShopProvider({ children }) {
       total,
       user,
       orders,
+      refreshProducts,
+      refreshSettings,
+      refreshBoutiques,
+      refreshOrders,
+      refreshCart,
+      loadWishlist,
+      saveStoreSettings,
+      loadAdminSettings,
       adminAddProduct,
       adminUpdateProduct,
       adminBulkUpdateProducts,
@@ -618,12 +893,20 @@ export function ShopProvider({ children }) {
       logout,
       updateProfile,
       updatePassword,
-      placeOrder,
+      startPayment,
+      verifyOrderPayment,
+      retryPayment,
+      cancelOrder,
+      reorder,
       findOrder,
-    ]
+    ],
   );
 
-  return <ShopContext.Provider value={value}>{loading ? <Loader /> : children}</ShopContext.Provider>;
+  return (
+    <ShopContext.Provider value={value}>
+      {loading ? <Loader /> : children}
+    </ShopContext.Provider>
+  );
 }
 
 export function useShop() {

@@ -18,6 +18,10 @@ const reviewSchema = new Schema({
     comment: {
         type: String
     },
+    headline: {
+        type: String,
+        default: ""
+    },
     images: [
         {
             url: {

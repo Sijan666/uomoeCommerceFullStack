@@ -5,6 +5,26 @@ const userSchema = new Schema({
     fullName: {
       type: String,
     },
+    phone: {
+      type: String,
+      default: "",
+    },
+    address: {
+      type: String,
+      default: "",
+    },
+    city: {
+      type: String,
+      default: "",
+    },
+    postalCode: {
+      type: String,
+      default: "",
+    },
+    country: {
+      type: String,
+      default: "",
+    },
     email: {
       type: String,
       required: true,

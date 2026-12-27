@@ -4,6 +4,7 @@ import { FiEye, FiEyeOff, FiLock } from "react-icons/fi";
 import Button from "../Button";
 import Container from "../Container";
 import { useShop } from "../../context/ShopContext";
+import { getErrorMessage } from "../../services/api";
 
 const privileges = [
   "01. Priority seasonal access",
@@ -19,17 +20,24 @@ const Login = () => {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
-  const submit = (event) => {
+  const submit = async (event) => {
     event.preventDefault();
+    if (submitting) return;
     setError("");
-    const authenticated = login(email, password);
-    if (!authenticated) {
-      setError("Invalid email or password.");
-      return;
+    setSubmitting(true);
+
+    try {
+      await login(email, password);
+      const destination =
+        location.state?.from?.pathname || location.state?.from || "/profile";
+      navigate(destination, { replace: true });
+    } catch (loginError) {
+      setError(getErrorMessage(loginError, "Invalid email or password."));
+    } finally {
+      setSubmitting(false);
     }
-    const destination = location.state?.from?.pathname || location.state?.from || "/profile";
-    navigate(destination, { replace: true });
   };
 
   return (
@@ -73,7 +81,10 @@ const Login = () => {
                   <Button btnText={showPassword ? <FiEyeOff aria-hidden="true" /> : <FiEye aria-hidden="true" />} aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword((visible) => !visible)} className="shrink-0 p-2 text-[#756F66]" />
                 </span>
               </label>
-              <Button type="submit" btnText={<><FiLock aria-hidden="true" /> Sign in to archive</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929]" />
+              <div className="flex justify-end">
+                <Link to="/forgot-password" className="cursor-pointer text-[10px] font-medium uppercase tracking-[0.12em] text-[#756F66] underline underline-offset-4 transition-colors hover:text-[#171512]">Forgot password?</Link>
+              </div>
+              <Button type="submit" disabled={submitting} btnText={<><FiLock aria-hidden="true" /> {submitting ? "Signing in..." : "Sign in to archive"}</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60" />
             </form>
 
             <p className="mt-5 text-center text-xs text-[#756F66]">New to UOMO? <Link to="/register" className="cursor-pointer font-medium text-[#171512] underline underline-offset-4">Create a private account</Link></p>

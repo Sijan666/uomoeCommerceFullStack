@@ -1,58 +1,81 @@
+import { useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Button from "../Button";
 import Container from "../Container";
 import Image from "../Image";
 import { useShop } from "../../context/ShopContext";
 
+const getCollectionPrice = (products) => {
+  const prices = products
+    .map((product) => Number(product.offerPrice ?? product.price))
+    .filter((price) => Number.isFinite(price) && price > 0);
+
+  return prices.length ? Math.min(...prices) : null;
+};
+
+const getFeaturedProduct = (products) =>
+  [...products].sort(
+    (first, second) => Number(second.rating || 0) - Number(first.rating || 0),
+  )[0] || null;
+
 const FeaturedCollections = () => {
-  const { products = [] } = useShop();
+  const { products = [], categories = [] } = useShop();
   const navigate = useNavigate();
 
-  const departments = [
-    {
-      id: "womenswear",
-      label: "WOMENSWEAR",
-      categories: ["womens-dresses", "tops"],
-      href: "/shop?category=womens-dresses",
-      action: "SHOP WOMEN →",
-      surface: "bg-[#F6F3EE]",
-    },
-    {
-      id: "menswear",
-      label: "MENSWEAR",
-      categories: ["mens-shirts", "mens-shoes"],
-      href: "/shop?category=mens-shirts",
-      action: "SHOP MEN →",
-      surface: "bg-[#F2EFE9]",
-    },
-    {
-      id: "accessories",
-      label: "ACCESSORIES",
-      categories: ["womens-bags", "mens-watches", "womens-watches"],
-      href: "/shop?category=womens-bags",
-      action: "SHOP ACCESSORIES →",
-      surface: "bg-[#F6F3EE]",
-    },
-  ];
+  const collections = useMemo(() => {
+    const names = [
+      ...new Set(
+        (categories.length
+          ? categories
+          : products.map((product) => product.category)
+        )
+          .map((category) => String(category || "").trim())
+          .filter(Boolean),
+      ),
+    ];
+    const ranked = names
+      .map((name) => ({
+        name,
+        products: products.filter((product) => product.category === name),
+      }))
+      .filter((entry) => entry.products.length > 0)
+      .sort(
+        (first, second) =>
+          second.products.length - first.products.length ||
+          first.name.localeCompare(second.name),
+      )
+      .slice(0, 3);
 
-  const collections = departments.map((department) => {
-    const matchingProducts = products.filter((product) =>
-      department.categories.includes(product.category),
-    );
-    const featuredProduct = [...matchingProducts].sort(
-      (first, second) => (second.rating || 0) - (first.rating || 0),
-    )[0];
-    const prices = matchingProducts
-      .map((product) => Number(product.offerPrice ?? product.price))
-      .filter((price) => Number.isFinite(price) && price > 0);
+    if (!ranked.length) {
+      return [
+        {
+          id: "archive",
+          label: "THE ARCHIVE",
+          href: "/shop",
+          action: "EXPLORE THE ARCHIVE →",
+          surface: "bg-[#F6F3EE]",
+          count: products.length,
+          featuredProduct: getFeaturedProduct(products),
+          minPrice: getCollectionPrice(products),
+        },
+      ];
+    }
 
-    return {
-      ...department,
-      count: matchingProducts.length,
-      featuredProduct,
-      minPrice: prices.length ? Math.min(...prices) : null,
-    };
-  });
+    return ranked.map((entry, index) => {
+      const label = entry.name.toUpperCase();
+
+      return {
+        id: entry.name,
+        label,
+        href: `/shop?category=${encodeURIComponent(entry.name)}`,
+        action: `SHOP ${label} →`,
+        surface: index % 2 === 1 ? "bg-[#F2EFE9]" : "bg-[#F6F3EE]",
+        count: entry.products.length,
+        featuredProduct: getFeaturedProduct(entry.products),
+        minPrice: getCollectionPrice(entry.products),
+      };
+    });
+  }, [categories, products]);
 
   const money = (price) =>
     price == null ? "—" : `$${Number(price).toFixed(0)}`;
@@ -61,11 +84,15 @@ const FeaturedCollections = () => {
     <Button
       btnText={
         <span
-          className={`group inline-flex min-w-0 flex-col items-start gap-1 text-left font-sans text-[9px] font-medium uppercase tracking-[0.08em] sm:text-xs sm:tracking-[0.12em] ${light ? "text-[#D6B89C]" : "text-[#222222]"}`}
+          className={`group inline-flex min-w-0 flex-col items-start gap-1 text-left font-sans text-[9px] font-medium uppercase tracking-[0.08em] sm:text-xs sm:tracking-[0.12em] ${
+            light ? "text-[#D6B89C]" : "text-[#222222]"
+          }`}
         >
           {label}
           <span
-            className={`h-[2px] w-8 transition-all duration-300 group-hover:w-20 ${light ? "bg-[#D6B89C]" : "bg-[#222222]"}`}
+            className={`h-[2px] w-8 transition-all duration-300 group-hover:w-20 ${
+              light ? "bg-[#D6B89C]" : "bg-[#222222]"
+            }`}
           />
         </span>
       }
@@ -150,18 +177,19 @@ const FeaturedCollections = () => {
             <div className="relative z-[1] flex h-full flex-col justify-between p-1 sm:p-2">
               <div>
                 <p className="font-sans text-[8px] font-medium uppercase tracking-[0.1em] text-[#D6B89C] sm:text-[10px] sm:tracking-[0.2em]">
-                  04 / PRIVATE GIFTING
+                  04 / PRIVATE CLIENT SERVICE
                 </p>
                 <h3 className="mt-2 line-clamp-2 font-sans text-xs font-medium uppercase leading-snug tracking-[0.04em] text-white sm:mt-3 sm:text-base lg:text-lg">
                   UOMO GIFT EDITION
                 </h3>
                 <p className="mb-2 mt-1 line-clamp-2 font-sans text-[10px] leading-snug text-white/75 sm:mb-3 sm:mt-2 sm:text-xs sm:leading-5">
-                  Curated digital &amp; physical gift cards for every occasion.
+                  Private client gifting and considered presentation for every
+                  occasion.
                 </p>
               </div>
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <span className="border border-[#D6B89C]/50 px-1.5 py-0.5 font-sans text-[9px] tracking-[0.1em] text-[#D6B89C] sm:px-2 sm:py-1 sm:tracking-[0.14em]">
-                  CODE: UOMO20
+                  BY APPOINTMENT
                 </span>
                 {renderAction("DISCOVER MORE →", "/shop", true)}
               </div>

@@ -1,5 +1,6 @@
 const User = require('../models/userSchema')
 const Categories = require('../models/categorySchema')
+const SubCategory = require('../models/subCategorySchema')
 const Product = require('../models/productSchema')
 const Cart = require('../models/cartSchema')
 const Category = Categories
@@ -301,4 +302,272 @@ const createCategoryController = async (req, res) => {
     }
 };
 
-module.exports = {alluserController, deleteUserController , singleUserController,activeUserController,deactiveUserController,updateUserController,updateCategory,deleteCategory , categoryStatus , createCategoryController}
+// admin: list all categories
+const allCategoriesController = async (req, res) => {
+    try {
+        const categories = await Categories.find({})
+            .populate('owner', 'fullName email')
+            .sort({ createdAt: -1 })
+
+        return res.status(200).json({
+            success: true,
+            message: "All categories fetched successfully",
+            count: categories.length,
+            data: categories
+        })
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "server error",
+            error: error.message
+        })
+    }
+}
+
+// admin: list all subcategories
+const allSubCategoriesController = async (req, res) => {
+    try {
+        const subCategories = await SubCategory.find({})
+            .populate('parentCategory', 'name status')
+            .sort({ createdAt: -1 })
+
+        return res.status(200).json({
+            success: true,
+            message: "All subcategories fetched successfully",
+            count: subCategories.length,
+            data: subCategories
+        })
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "server error",
+            error: error.message
+        })
+    }
+}
+
+// admin: create subcategory
+const createSubCategoryController = async (req, res) => {
+    try {
+        const name = String(req.body.name || "").trim().toLowerCase()
+        const parentCategory = req.body.parentCategory || req.body.category
+        const status = req.body.status || "active"
+        const allowedStatuses = ["active", "deactivate", "rejected"]
+
+        if (!name || !parentCategory) {
+            return res.status(400).json({
+                success: false,
+                message: "Name and parent category are required"
+            })
+        }
+
+        if (!allowedStatuses.includes(status)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid subcategory status"
+            })
+        }
+
+        const parent = await Categories.findById(parentCategory)
+
+        if (!parent) {
+            return res.status(404).json({
+                success: false,
+                message: "Parent category not found"
+            })
+        }
+
+        const existing = await SubCategory.findOne({ name })
+
+        if (existing) {
+            return res.status(400).json({
+                success: false,
+                message: "Subcategory already exists"
+            })
+        }
+
+        const subCategory = await new SubCategory({
+            name,
+            parentCategory,
+            status
+        }).save()
+
+        return res.status(201).json({
+            success: true,
+            message: "Subcategory created successfully",
+            data: subCategory
+        })
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "server error",
+            error: error.message
+        })
+    }
+}
+
+// admin: update subcategory
+const updateSubCategoryController = async (req, res) => {
+    try {
+        const { id } = req.params
+        const allowedStatuses = ["active", "deactivate", "rejected"]
+        const updates = {}
+
+        if (req.body.name !== undefined) {
+            const name = String(req.body.name || "").trim().toLowerCase()
+
+            if (!name) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Subcategory name cannot be empty"
+                })
+            }
+
+            updates.name = name
+        }
+
+        const parentCategory = req.body.parentCategory || req.body.category
+
+        if (parentCategory !== undefined) {
+            const parent = await Categories.findById(parentCategory)
+
+            if (!parent) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Parent category not found"
+                })
+            }
+
+            updates.parentCategory = parentCategory
+        }
+
+        if (req.body.status !== undefined) {
+            if (!allowedStatuses.includes(req.body.status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid subcategory status"
+                })
+            }
+
+            updates.status = req.body.status
+        }
+
+        const subCategory = await SubCategory.findByIdAndUpdate(id, updates, { new: true })
+
+        if (!subCategory) {
+            return res.status(404).json({
+                success: false,
+                message: "Subcategory not found"
+            })
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Subcategory updated successfully",
+            data: subCategory
+        })
+    } catch (error) {
+        if (error.code === 11000) {
+            return res.status(400).json({
+                success: false,
+                message: "Subcategory already exists"
+            })
+        }
+
+        return res.status(500).json({
+            success: false,
+            message: "server error",
+            error: error.message
+        })
+    }
+}
+
+// admin: update subcategory status
+const subCategoryStatusController = async (req, res) => {
+    try {
+        const { id } = req.params
+        const { status } = req.body
+
+        if (!["active", "deactivate", "rejected"].includes(status)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid subcategory status"
+            })
+        }
+
+        const subCategory = await SubCategory.findByIdAndUpdate(id, { status }, { new: true })
+
+        if (!subCategory) {
+            return res.status(404).json({
+                success: false,
+                message: "Subcategory not found"
+            })
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Subcategory status updated successfully",
+            data: subCategory
+        })
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "server error",
+            error: error.message
+        })
+    }
+}
+
+// admin: delete subcategory
+const deleteSubCategoryController = async (req, res) => {
+    try {
+        const { id } = req.params
+        const linkedProduct = await Product.findOne({ subCategory: id }).select('_id')
+
+        if (linkedProduct) {
+            return res.status(400).json({
+                success: false,
+                message: "Cannot delete subcategory while products are assigned to it"
+            })
+        }
+
+        const subCategory = await SubCategory.findByIdAndDelete(id)
+
+        if (!subCategory) {
+            return res.status(404).json({
+                success: false,
+                message: "Subcategory not found"
+            })
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Subcategory deleted successfully"
+        })
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: "server error",
+            error: error.message
+        })
+    }
+}
+
+module.exports = {
+    alluserController,
+    deleteUserController,
+    singleUserController,
+    activeUserController,
+    deactiveUserController,
+    updateUserController,
+    updateCategory,
+    deleteCategory,
+    categoryStatus,
+    createCategoryController,
+    allCategoriesController,
+    allSubCategoriesController,
+    createSubCategoryController,
+    updateSubCategoryController,
+    subCategoryStatusController,
+    deleteSubCategoryController
+}

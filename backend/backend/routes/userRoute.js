@@ -9,6 +9,7 @@ const { validateCoupon } = require("../controllers/couponController")
 const { getUserOrders, getUserOrderById, cancelUserOrder } = require("../controllers/orderController")
 const { subscribeNewsletter } = require("../controllers/newsletterController")
 const { getPublicStoreSettings } = require("../controllers/settingsController")
+const { getBoutiques, createContactInquiry, createAppointment } = require("../controllers/clientServiceController")
 const { userMiddleware } = require("../middlewares/roleMiddleware")
 const upload = require("../utils/storage")
 const router = express.Router()
@@ -121,6 +122,10 @@ router.get("/store-settings", getPublicStoreSettings)
  *         description: subscribed successfully
  */
 router.post("/newsletter", subscribeNewsletter)
+
+router.get("/boutiques", getBoutiques)
+router.post("/contact-inquiries", createContactInquiry)
+router.post("/appointments", createAppointment)
 
 /**
  * @swagger

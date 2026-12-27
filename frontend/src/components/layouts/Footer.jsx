@@ -9,6 +9,9 @@ import { Link } from "react-router-dom";
 import Button from "../Button";
 import Container from "../Container";
 import Image from "../Image";
+import { useShop } from "../../context/ShopContext";
+import { getErrorMessage } from "../../services/api";
+import { subscribeNewsletter } from "../../services/storeApi";
 import logo from "/logo.png";
 
 const navigation = [
@@ -126,30 +129,43 @@ const paymentMarks = [
 ];
 
 const Footer = () => {
+  const { settings } = useShop();
   const [newsletterEmail, setNewsletterEmail] = useState("");
   const [newsletterMessage, setNewsletterMessage] = useState("");
+  const [newsletterError, setNewsletterError] = useState("");
+  const [isSubscribing, setIsSubscribing] = useState(false);
+  const storeName = settings.storeName || "UOMO Archive";
+  const supportEmail = settings.supportEmail || "";
+  const supportPhone = settings.supportPhone || "";
+  const supportPhoneHref = supportPhone.replace(/[^\d+]/g, "");
+  const currentYear = new Date().getFullYear();
 
-  const subscribe = (event) => {
+  const subscribe = async (event) => {
     event.preventDefault();
-    const email = newsletterEmail.trim();
+    const email = newsletterEmail.trim().toLowerCase();
 
-    if (!email) return;
+    if (!email || isSubscribing) return;
 
-    let savedEmails = [];
+    setIsSubscribing(true);
+    setNewsletterMessage("");
+    setNewsletterError("");
 
     try {
-      const parsedEmails = JSON.parse(localStorage.getItem("uomo_newsletter_emails") || "[]");
-      savedEmails = Array.isArray(parsedEmails) ? parsedEmails : [];
-    } catch {
-      savedEmails = [];
+      const response = await subscribeNewsletter(email);
+      setNewsletterMessage(
+        response?.message || "Thank you for joining the private client list.",
+      );
+      setNewsletterEmail("");
+    } catch (error) {
+      setNewsletterError(
+        getErrorMessage(
+          error,
+          "Your subscription could not be saved. Please try again.",
+        ),
+      );
+    } finally {
+      setIsSubscribing(false);
     }
-
-    if (!savedEmails.includes(email)) {
-      localStorage.setItem("uomo_newsletter_emails", JSON.stringify([...savedEmails, email]));
-    }
-
-    setNewsletterMessage("Welcome to UOMO — use code UOMO15 at checkout.");
-    setNewsletterEmail("");
   };
 
   return (
@@ -158,10 +174,10 @@ const Footer = () => {
         <div className="grid grid-cols-1 items-end gap-8 border-b border-[#E4DFD7] pb-10 md:grid-cols-2 lg:grid-cols-12 lg:gap-10 sm:pb-14">
           <div className="flex flex-col justify-between lg:col-span-4">
             <div>
-              <Link to="/" aria-label="UOMO home" className="inline-flex">
+              <Link to="/" aria-label={`${storeName} home`} className="inline-flex">
                 <Image
                   imgSrc={logo}
-                  imgAlt="UOMO"
+                  imgAlt={storeName}
                   className="h-7 w-auto object-contain sm:h-8"
                   style={{ width: "auto" }}
                 />
@@ -173,7 +189,29 @@ const Footer = () => {
             </div>
             <div className="mt-6 space-y-1.5 text-xs text-[#57524B]">
               <p>1418 River Drive, Suite 35 • Milan / Dhaka</p>
-              <p className="break-words">concierge@uomo-archive.com • +1 246-345-0695</p>
+              {(supportEmail || supportPhone) && (
+                <p className="break-words">
+                  {supportEmail && (
+                    <a
+                      href={`mailto:${supportEmail}`}
+                      className="transition-colors duration-200 hover:text-[#171512]"
+                    >
+                      {supportEmail}
+                    </a>
+                  )}
+                  {supportEmail && supportPhone && (
+                    <span aria-hidden="true"> • </span>
+                  )}
+                  {supportPhone && (
+                    <a
+                      href={`tel:${supportPhoneHref}`}
+                      className="transition-colors duration-200 hover:text-[#171512]"
+                    >
+                      {supportPhone}
+                    </a>
+                  )}
+                </p>
+              )}
             </div>
             <div className="mt-6 flex items-center gap-2">
               {socialLinks.map((social) => (
@@ -241,17 +279,24 @@ const Footer = () => {
                   onChange={(event) => setNewsletterEmail(event.target.value)}
                   placeholder="Your email address"
                   aria-label="Email address"
+                  autoComplete="email"
                   className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-[#9A948B]"
                 />
                 <Button
                   type="submit"
-                  btnText="JOIN"
-                  className="shrink-0 rounded-full bg-white px-3.5 py-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#171512] transition-colors duration-200 hover:bg-[#E5C185] sm:px-4"
+                  disabled={isSubscribing}
+                  btnText={isSubscribing ? "JOINING..." : "JOIN"}
+                  className="shrink-0 rounded-full bg-white px-3.5 py-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#171512] transition-colors duration-200 hover:bg-[#E5C185] disabled:cursor-not-allowed disabled:opacity-60 sm:px-4"
                 />
               </form>
               {newsletterMessage && (
                 <p className="mt-2.5 text-[11px] text-[#E5C185]" role="status">
                   {newsletterMessage}
+                </p>
+              )}
+              {newsletterError && (
+                <p className="mt-2.5 text-[11px] text-[#F3B4B4]" role="alert">
+                  {newsletterError}
                 </p>
               )}
             </div>
@@ -260,7 +305,7 @@ const Footer = () => {
 
         <div className="flex flex-col items-center justify-between gap-3.5 pt-6 text-center sm:flex-row sm:items-center sm:text-left">
           <p className="text-[10px] uppercase tracking-[0.18em] text-[#756F66]">
-            © 2026 UOMO ARCHIVE. ALL RIGHTS RESERVED.
+            © {currentYear} {storeName.toUpperCase()}. ALL RIGHTS RESERVED.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end">
             {paymentMarks.map((payment) => (

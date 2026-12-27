@@ -9,7 +9,7 @@ const jwt = require("jsonwebtoken");
 // registration
 const registrationController = async (req, res) => {
   try {
-    const { fullName, email, password, confirmPassword, terms } = req.body;
+    const { fullName, email, password, confirmPassword, terms, phone } = req.body;
 
     if (!fullName || !email || !password || !confirmPassword || !terms) {
       return res.status(400).json({
@@ -39,7 +39,7 @@ const registrationController = async (req, res) => {
       });
     }
 
-    const existingUser = await User.findOne({email});
+    const existingUser = await User.findOne({ email: email.toLowerCase() });
 
     if (existingUser) {
       return res.status(409).json({
@@ -51,8 +51,9 @@ const registrationController = async (req, res) => {
     const hashPassword = await bcrypt.hash(password, 10);
 
     const user = await new User({
-      email: email,
+      email: email.toLowerCase(),
       fullName: fullName,
+      phone: phone ? String(phone).trim() : "",
       terms: terms,
       password: hashPassword,
     }).save();
@@ -132,7 +133,7 @@ const loginController = async (req, res) => {
       });
     }
 
-    const existingUser = await User.findOne({email}).select('+password');
+    const existingUser = await User.findOne({ email: email.toLowerCase() }).select('+password');
 
     if (!existingUser) {
       return res.status(400).json({
@@ -200,7 +201,7 @@ const forgetPasswordController = async (req, res) => {
       });
     }
 
-    const existingUser = await User.findOne({ email });
+    const existingUser = await User.findOne({ email: email.toLowerCase() });
 
     if (!existingUser) {
       return res.status(400).json({ 
@@ -301,7 +302,7 @@ const resendVerificationController = async (req, res) => {
       });
     }
 
-    const existingUser = await User.findOne({ email });
+    const existingUser = await User.findOne({ email: email.toLowerCase() });
 
     if (!existingUser) {
       return res.status(404).json({

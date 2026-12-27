@@ -1,72 +1,210 @@
-const BASE_URL = "https://dummyjson.com/products";
-export const PRODUCT_CACHE_KEY = "uomo_products_cache_v2";
+import { api, buildQuery } from "./api";
+import {
+  normalizeCategory,
+  normalizeProduct,
+  normalizeReview,
+  slugifyProductTitle,
+} from "./mappers";
 
-const DEFAULT_COLORS = ["Black", "White", "Blue"];
-const DEFAULT_SIZES = ["S", "M", "L", "XL"];
+export { slugifyProductTitle, normalizeProduct, normalizeReview };
 
-export function slugifyProductTitle(title) {
-  return String(title || "product")
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+export async function fetchProducts(filters = {}) {
+  const query = buildQuery(filters);
+  const response = await api.get(`/user/allproducts${query}`, { auth: false });
+  const list = response?.product || response?.products || response?.data || [];
+  return Array.isArray(list) ? list.map(normalizeProduct) : [];
 }
 
-export function normalizeProduct(item) {
-  const price = Number(item.price) || 0;
-  const discount = Number(item.discountPercentage) || 0;
-  const title = item.title || "Untitled product";
+export async function fetchProductsPage(filters = {}) {
+  const query = buildQuery(filters);
+  const response = await api.get(`/user/allproducts${query}`, { auth: false });
+  const list = response?.product || response?.products || response?.data || [];
+  const products = Array.isArray(list) ? list.map(normalizeProduct) : [];
+
   return {
-    id: item.id,
-    slug: `${slugifyProductTitle(title)}-${item.id}`,
-    title,
-    category: item.category || "General",
-    brand: item.brand || "Uomo",
-    price,
-    offerPrice: discount > 0 ? Number((price * (1 - discount / 100)).toFixed(2)) : null,
-    thumbnail: item.thumbnail || item.images?.[0] || "",
-    images: Array.isArray(item.images) ? item.images : [],
-    rating: Number(item.rating) || 0,
-    stock: Number(item.stock) || 0,
-    description: item.description || "",
-    tags: Array.isArray(item.tags) ? item.tags : [],
-    colors: Array.isArray(item.colors) && item.colors.length ? item.colors : DEFAULT_COLORS,
-    sizes: Array.isArray(item.sizes) && item.sizes.length ? item.sizes : DEFAULT_SIZES,
+    products,
+    total: Number(response?.total) || products.length,
+    page: Number(response?.page) || 1,
+    limit: Number(response?.limit) || products.length,
+    totalPages: Number(response?.totalPages) || 1,
   };
 }
 
-async function fetchJson(url) {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Product service request failed (${response.status})`);
-  return response.json();
-}
-
-export async function fetchProducts() {
-  const data = await fetchJson(`${BASE_URL}?limit=0`);
-  const products = (data.products || []).map(normalizeProduct);
-  localStorage.setItem(PRODUCT_CACHE_KEY, JSON.stringify(products));
-  return products;
-}
-
 export async function fetchCategories() {
-  const data = await fetchJson(`${BASE_URL}/categories`);
-  return (Array.isArray(data) ? data : []).map((category) =>
-    typeof category === "string" ? category : category.name || category.slug,
-  ).filter(Boolean);
+  const response = await api.get("/user/allcategories", { auth: false });
+  const list = Array.isArray(response?.data) ? response.data : [];
+  const names = list
+    .map(normalizeCategory)
+    .filter((category) => category?.name && category.status === "active")
+    .map((category) => category.name);
+
+  return [...new Set(names)];
 }
 
-export async function fetchProduct(id) {
-  return normalizeProduct(await fetchJson(`${BASE_URL}/${id}`));
+export async function fetchAllCategories() {
+  const response = await api.get("/user/allcategories", { auth: false });
+  const list = Array.isArray(response?.data) ? response.data : [];
+  return list.map(normalizeCategory).filter(Boolean);
 }
 
+export async function fetchSubCategories(categoryId) {
+  const response = await api.get(`/user/category/${categoryId}/subcategory`, { auth: false });
+  const list = Array.isArray(response?.data) ? response.data : [];
+  return list.map(normalizeCategory).filter(Boolean);
+}
+
+export async function fetchProduct(slug) {
+  const response = await api.get(`/user/single/product/${encodeURIComponent(slug)}`, {
+    auth: false,
+  });
+  return normalizeProduct(response?.data || response?.product || {});
+}
+
+export const fetchProductBySlug = fetchProduct;
 export const fetchProductById = fetchProduct;
 
-export function readCachedProducts() {
-  try {
-    const cached = JSON.parse(localStorage.getItem(PRODUCT_CACHE_KEY) || "[]");
-    return Array.isArray(cached) ? cached : [];
-  } catch {
-    return [];
+export async function fetchProductReviews(productId) {
+  const response = await api.get(`/user/products/${productId}/reviews`, { auth: false });
+  const reviews = Array.isArray(response?.data) ? response.data.map(normalizeReview) : [];
+
+  return {
+    reviews,
+    averageRating: Number(response?.averageRating) || 0,
+    count: Number(response?.count) || reviews.length,
+  };
+}
+
+const buildReviewFormData = (payload = {}) => {
+  const formData = new FormData();
+
+  if (payload.productId !== undefined) formData.append("productId", payload.productId);
+  if (payload.rating !== undefined) formData.append("rating", payload.rating);
+  if (payload.comment !== undefined) formData.append("comment", payload.comment);
+  if (payload.headline !== undefined) formData.append("headline", payload.headline);
+
+  if (Array.isArray(payload.images)) {
+    payload.images.forEach((image) => {
+      if (image) formData.append("image", image);
+    });
   }
+
+  if (Array.isArray(payload.deleteImage)) {
+    payload.deleteImage.forEach((imageIndex) => {
+      formData.append("deleteImage", imageIndex);
+    });
+  }
+
+  return formData;
+};
+
+export async function createProductReview(payload) {
+  const response = await api.post("/user/rating", buildReviewFormData(payload));
+  return normalizeReview(response?.data || {});
+}
+
+export async function updateProductReview(reviewId, payload) {
+  const response = await api.patch(`/user/rating/${reviewId}`, buildReviewFormData(payload));
+  return normalizeReview(response?.data || {});
+}
+
+const appendFormValue = (formData, key, value) => {
+  if (value === undefined || value === null || value === "") return;
+
+  if (Array.isArray(value)) {
+    value.forEach((entry) => {
+      if (entry !== undefined && entry !== null && entry !== "") {
+        formData.append(key, entry);
+      }
+    });
+    return;
+  }
+
+  formData.append(key, value);
+};
+
+export async function createAdminProduct(payload = {}) {
+  const formData = new FormData();
+  const images = Array.isArray(payload.images) ? payload.images : [];
+
+  [
+    "title",
+    "brand",
+    "description",
+    "shortDescription",
+    "price",
+    "discountPrice",
+    "discountType",
+    "category",
+    "subCategory",
+    "stock",
+    "status",
+    "thumbnail",
+    "isMain",
+  ].forEach((key) => appendFormValue(formData, key, payload[key]));
+  appendFormValue(formData, "sizes", payload.sizes);
+  appendFormValue(formData, "colors", payload.colors);
+  appendFormValue(formData, "tags", payload.tags);
+  images.forEach((image) => {
+    if (image) formData.append("image", image);
+  });
+
+  const response = await api.post("/vendor/createproduct", formData);
+  return normalizeProduct(response?.product || response?.data || {});
+}
+
+export async function updateAdminProduct(productId, payload = {}) {
+  const formData = new FormData();
+  const images = Array.isArray(payload.images) ? payload.images : [];
+
+  [
+    "title",
+    "brand",
+    "description",
+    "shortDescription",
+    "price",
+    "discountPrice",
+    "discountType",
+    "category",
+    "subCategory",
+    "stock",
+    "status",
+    "thumbnail",
+    "isMain",
+    "deleteImage",
+  ].forEach((key) => appendFormValue(formData, key, payload[key]));
+  appendFormValue(formData, "sizes", payload.sizes);
+  appendFormValue(formData, "colors", payload.colors);
+  appendFormValue(formData, "tags", payload.tags);
+  images.forEach((image) => {
+    if (image) formData.append("photo", image);
+  });
+
+  const response = await api.post(
+    `/vendor/updateproduct/${encodeURIComponent(productId)}`,
+    formData,
+  );
+  return response;
+}
+
+export async function deleteAdminProduct(productId) {
+  return api.delete(`/vendor/product/delete/${encodeURIComponent(productId)}`);
+}
+
+export async function bulkUploadAdminProducts(file) {
+  const formData = new FormData();
+  formData.append("file", file);
+  return api.post("/vendor/bulk/productupload", formData);
+}
+
+export async function exportAdminProducts() {
+  const blob = await api.get("/vendor/export/products", { responseType: "blob" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "products.xlsx";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return blob;
 }

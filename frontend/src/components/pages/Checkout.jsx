@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from "react";
-import { Link, Navigate, useNavigate } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import {
   FiArrowLeft,
   FiCheck,
-  FiCreditCard,
   FiGift,
   FiLock,
   FiShield,
@@ -12,6 +11,7 @@ import Button from "../Button";
 import Container from "../Container";
 import Image from "../Image";
 import { useShop } from "../../context/ShopContext";
+import { getErrorMessage } from "../../services/api";
 
 const money = (value) => `$${Number(value || 0).toFixed(2)}`;
 const fieldClass =
@@ -29,8 +29,8 @@ const deliveryOptions = [
   {
     id: "Standard Atelier Delivery",
     detail: "3–5 business days",
-    price: (subtotal) => (subtotal >= 150 ? 0 : 10),
-    note: (subtotal) => (subtotal >= 150 ? "Complimentary" : "$10.00"),
+    price: (subtotal, threshold = 150) => (subtotal >= threshold ? 0 : 10),
+    note: (subtotal, threshold = 150) => (subtotal >= threshold ? "Complimentary" : "$10.00"),
   },
   {
     id: "Global Express Courier",
@@ -45,7 +45,7 @@ const deliveryOptions = [
     note: () => "$25.00",
   },
 ];
-const paymentOptions = ["Credit / Debit Card", "Apple Pay / Express", "Cash on Delivery"];
+const paymentOptions = ["Credit / Debit Card", "Mobile Banking / Wallet"];
 
 const Field = ({ label, error, className = "", ...props }) => (
   <label className={`block min-w-0 text-[10px] font-medium uppercase tracking-[0.12em] text-[#756F66] ${className}`}>
@@ -65,7 +65,6 @@ const SectionHeading = ({ number, title, accessory }) => (
 );
 
 const Checkout = () => {
-  const navigate = useNavigate();
   const {
     cart,
     subtotal,
@@ -73,10 +72,11 @@ const Checkout = () => {
     coupon,
     shipping,
     setShipping,
+    settings,
     user,
     updateProfile,
     applyCoupon,
-    placeOrder,
+    startPayment,
   } = useShop();
   const [contact, setContact] = useState({
     fullName: user?.name || "",
@@ -120,7 +120,6 @@ const Checkout = () => {
         : "Standard Atelier Delivery";
   const [deliveryMethod, setDeliveryMethod] = useState(initialDelivery);
   const [paymentMethod, setPaymentMethod] = useState(paymentOptions[0]);
-  const [paymentInfo, setPaymentInfo] = useState({ cardholder: "", cardNumber: "", expiry: "", cvc: "" });
   const [fieldErrors, setFieldErrors] = useState({});
   const [formError, setFormError] = useState("");
   const [promoCode, setPromoCode] = useState(coupon || "");
@@ -129,8 +128,9 @@ const Checkout = () => {
   const [giftNote, setGiftNote] = useState("");
   const [saveAddress, setSaveAddress] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const shippingThreshold = Number(settings.freeShippingThreshold) || 150;
   const selectedDelivery = deliveryOptions.find((option) => option.id === deliveryMethod);
-  const deliveryFee = selectedDelivery?.price(subtotal) || 0;
+  const deliveryFee = selectedDelivery?.price(subtotal, shippingThreshold) || 0;
   const finalTotal = Math.max(0, subtotal - discount + deliveryFee);
   const totalItems = cart.reduce((total, item) => total + Number(item.quantity || 0), 0);
   const hasSavedAddress = Boolean(
@@ -153,11 +153,6 @@ const Checkout = () => {
     setFieldErrors((current) => ({ ...current, [key]: "" }));
   };
 
-  const updatePaymentInfo = (key, value) => {
-    setPaymentInfo((current) => ({ ...current, [key]: value }));
-    setFieldErrors((current) => ({ ...current, [key]: "" }));
-  };
-
   const useSavedAddress = () => {
     if (!user) return;
     setAddress({
@@ -170,17 +165,17 @@ const Checkout = () => {
     if (user.phone) updateContact("phone", user.phone);
   };
 
-  const applyPromo = () => {
-    const applied = applyCoupon(promoCode);
+  const applyPromo = async () => {
+    const result = await applyCoupon(promoCode);
     setPromoMessage(
-      applied
-        ? `${promoCode.trim().toUpperCase()} has been applied.`
-        : "Enter UOMO15 or UOMO20 to apply a private client offer.",
+      result.ok
+        ? result.message
+        : result.message || "That offer is not available for this order.",
     );
   };
 
-  const removePromo = () => {
-    applyCoupon("");
+  const removePromo = async () => {
+    await applyCoupon("");
     setPromoCode("");
     setPromoMessage("Your offer has been removed.");
   };
@@ -195,27 +190,11 @@ const Checkout = () => {
     if (!address.postalCode.trim()) errors.postalCode = "Enter a postal or ZIP code.";
     if (!address.country) errors.country = "Select a country.";
 
-    if (paymentMethod === "Credit / Debit Card") {
-      const digits = paymentInfo.cardNumber.replace(/\D/g, "");
-      const [monthText, yearText] = paymentInfo.expiry.split("/");
-      const month = Number(monthText);
-      const year = Number(yearText);
-      const now = new Date();
-      const expiryValid =
-        /^\d{2}\/\d{2}$/.test(paymentInfo.expiry) &&
-        month >= 1 && month <= 12 &&
-        (year > now.getFullYear() % 100 || (year === now.getFullYear() % 100 && month >= now.getMonth() + 1));
-      if (paymentInfo.cardholder.trim().length < 2) errors.cardholder = "Enter the name shown on the card.";
-      if (digits.length !== 16) errors.cardNumber = "Enter all 16 digits on the card.";
-      if (!expiryValid) errors.expiry = "Enter a valid future date in MM/YY format.";
-      if (!/^\d{3,4}$/.test(paymentInfo.cvc)) errors.cvc = "Enter the 3- or 4-digit security code.";
-    }
-
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
   };
 
-  const submitOrder = (event) => {
+  const submitOrder = async (event) => {
     event.preventDefault();
     setFormError("");
     if (isSubmitting) return;
@@ -225,22 +204,28 @@ const Checkout = () => {
     }
 
     setIsSubmitting(true);
-    window.setTimeout(() => {
-      const shippingAddress = {
-        ...address,
-        phone: contact.phone.trim(),
-        fullName: contact.fullName.trim(),
-      };
+
+    const shippingAddress = {
+      ...address,
+      phone: contact.phone.trim(),
+      fullName: contact.fullName.trim(),
+    };
+
+    try {
       if (saveAddress && user?.email) {
-        updateProfile({
-          address: shippingAddress.street.trim(),
-          city: shippingAddress.city.trim(),
-          postalCode: shippingAddress.postalCode.trim(),
-          country: shippingAddress.country.trim(),
-        });
+        try {
+          await updateProfile({
+            address: shippingAddress.street.trim(),
+            city: shippingAddress.city.trim(),
+            postalCode: shippingAddress.postalCode.trim(),
+            country: shippingAddress.country.trim(),
+          });
+        } catch {
+          // Address saving is optional and must not block payment initiation.
+        }
       }
 
-      const order = placeOrder({
+      await startPayment({
         fullName: contact.fullName.trim(),
         email: contact.email.trim().toLowerCase(),
         phone: contact.phone.trim(),
@@ -257,22 +242,12 @@ const Checkout = () => {
         shippingCost: deliveryFee,
         total: finalTotal,
       });
-
-      if (!order) {
-        setIsSubmitting(false);
-        setFormError("We could not place the order. Please review your bag and try again.");
-        return;
-      }
-
-      navigate("/receivedOrder", { state: { order } });
-    }, 650);
-  };
-
-  const formatCardNumber = (value) =>
-    value.replace(/\D/g, "").slice(0, 16).replace(/(\d{4})(?=\d)/g, "$1 ");
-  const formatExpiry = (value) => {
-    const digits = value.replace(/\D/g, "").slice(0, 4);
-    return digits.length > 2 ? `${digits.slice(0, 2)}/${digits.slice(2)}` : digits;
+    } catch (error) {
+      setIsSubmitting(false);
+      setFormError(
+        getErrorMessage(error, "We could not start secure payment. Please review your bag and try again."),
+      );
+    }
   };
 
   return (
@@ -364,7 +339,7 @@ const Checkout = () => {
                   <input type="radio" name="deliveryMethod" value={option.id} checked={deliveryMethod === option.id} onChange={() => setDeliveryMethod(option.id)} className="mt-0.5 shrink-0 accent-[#171512]" />
                   <span className="min-w-0"><span className="block text-xs font-medium">{option.id}</span><span className="mt-1 block text-[10px] leading-relaxed text-[#756F66]">{option.detail}</span></span>
                 </span>
-                <span className="shrink-0 text-[10px] font-medium text-[#171512] sm:text-xs">{option.note(subtotal)}</span>
+                <span className="shrink-0 text-[10px] font-medium text-[#171512] sm:text-xs">{option.note(subtotal, shippingThreshold)}</span>
               </label>
             ))}
           </section>
@@ -380,17 +355,14 @@ const Checkout = () => {
               ))}
             </div>
 
-            {paymentMethod === "Credit / Debit Card" && (
-              <div className="grid min-w-0 grid-cols-1 gap-3 border-t border-[#E8E4DD] pt-4 sm:grid-cols-2">
-                <Field label="Cardholder name" autoComplete="cc-name" value={paymentInfo.cardholder} onChange={(event) => updatePaymentInfo("cardholder", event.target.value)} error={fieldErrors.cardholder} className="sm:col-span-2" />
-                <Field label="Card number" inputMode="numeric" autoComplete="cc-number" placeholder="•••• •••• •••• ••••" value={paymentInfo.cardNumber} onChange={(event) => updatePaymentInfo("cardNumber", formatCardNumber(event.target.value))} error={fieldErrors.cardNumber} className="sm:col-span-2" />
-                <Field label="Expiry · MM/YY" inputMode="numeric" autoComplete="cc-exp" placeholder="MM/YY" value={paymentInfo.expiry} onChange={(event) => updatePaymentInfo("expiry", formatExpiry(event.target.value))} error={fieldErrors.expiry} />
-                <Field label="Security code" inputMode="numeric" autoComplete="cc-csc" placeholder="CVC" value={paymentInfo.cvc} onChange={(event) => updatePaymentInfo("cvc", event.target.value.replace(/\D/g, "").slice(0, 4))} error={fieldErrors.cvc} />
-                <p className="flex items-center gap-1.5 text-[10px] leading-relaxed text-[#756F66] sm:col-span-2"><FiLock aria-hidden="true" className="shrink-0" /> Card details are used only for this local checkout demonstration and are never saved to your profile or order.</p>
-              </div>
-            )}
-            {paymentMethod === "Apple Pay / Express" && <p className="rounded-xl bg-[#FAF8F5] p-3.5 text-xs leading-relaxed text-[#57524B]">Apple Pay / Express authorization is simulated for this storefront preview. Your order will be recorded locally without payment credentials.</p>}
-            {paymentMethod === "Cash on Delivery" && <p className="rounded-xl bg-[#FAF8F5] p-3.5 text-xs leading-relaxed text-[#57524B]">Payment is collected at the delivery address. Please ensure the recipient can verify the order at the door.</p>}
+            <div className="border-t border-[#E8E4DD] pt-4">
+              <p className="flex items-start gap-2 rounded-xl bg-[#FAF8F5] p-3.5 text-xs leading-relaxed text-[#57524B]">
+                <FiLock aria-hidden="true" className="mt-0.5 shrink-0" />
+                After placing your order you will be redirected to AamarPay&apos;s secure hosted
+                checkout to complete payment. Your final payment method is selected on the gateway,
+                and card or wallet details are never collected or stored by UOMO.
+              </p>
+            </div>
           </section>
           </div>
 

@@ -1,9 +1,10 @@
 import React, { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { FiEye, FiEyeOff, FiLock } from "react-icons/fi";
 import Button from "../Button";
 import Container from "../Container";
 import { useShop } from "../../context/ShopContext";
+import { getErrorMessage } from "../../services/api";
 
 const privileges = [
   "01. Priority seasonal access",
@@ -13,31 +14,46 @@ const privileges = [
 
 const Register = () => {
   const { register } = useShop();
-  const navigate = useNavigate();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmation, setShowConfirmation] = useState(false);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [registeredEmail, setRegisteredEmail] = useState("");
 
-  const submit = (event) => {
+  const submit = async (event) => {
     event.preventDefault();
-    const values = new FormData(event.currentTarget);
+    if (submitting) return;
+    const form = event.currentTarget;
+    const values = new FormData(form);
     const password = String(values.get("password") || "");
     const confirmation = String(values.get("confirmPassword") || "");
+    setError("");
+    setMessage("");
+
     if (password !== confirmation) {
       setError("Your passwords do not match. Please try again.");
       return;
     }
-    const account = register({
-      name: String(values.get("name") || "").trim(),
-      email: String(values.get("email") || "").trim().toLowerCase(),
-      phone: String(values.get("phone") || "").trim(),
-      password,
-    });
-    if (!account) {
-      setError("An account with this email already exists.");
-      return;
+
+    const email = String(values.get("email") || "").trim().toLowerCase();
+    setSubmitting(true);
+
+    try {
+      const response = await register({
+        name: String(values.get("name") || "").trim(),
+        email,
+        phone: String(values.get("phone") || "").trim(),
+        password,
+      });
+      setRegisteredEmail(email);
+      setMessage(response?.message || "Registration successful. Please check your email for verification.");
+      form.reset();
+    } catch (registerError) {
+      setError(getErrorMessage(registerError, "We could not create your account. Please try again."));
+    } finally {
+      setSubmitting(false);
     }
-    navigate("/profile", { replace: true });
   };
 
   return (
@@ -68,6 +84,12 @@ const Register = () => {
             </div>
 
             {error && <p role="alert" className="mt-5 border border-[#E8C9C9] bg-[#FFF8F7] px-3.5 py-3 text-xs leading-relaxed text-[#9F1D2B]">{error}</p>}
+            {message && (
+              <p role="status" className="mt-5 border border-[#DCD7CF] bg-[#F7F5F2] px-3.5 py-3 text-xs leading-relaxed text-[#171512]">
+                {message}{" "}
+                <Link to="/verify-email" state={{ email: registeredEmail }} className="cursor-pointer font-medium underline underline-offset-4">Resend verification email</Link>
+              </p>
+            )}
 
             <form onSubmit={submit} className="mt-6 space-y-4">
               <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#57524B]">
@@ -98,8 +120,8 @@ const Register = () => {
                   <Button btnText={showConfirmation ? <FiEyeOff aria-hidden="true" /> : <FiEye aria-hidden="true" />} aria-label={showConfirmation ? "Hide confirmation password" : "Show confirmation password"} onClick={() => setShowConfirmation((visible) => !visible)} className="shrink-0 p-2 text-[#756F66]" />
                 </span>
               </label>
-              <p className="text-[11px] leading-relaxed text-[#8A8A8A]">Your account details are stored in this browser and used to support your UOMO client experience.</p>
-              <Button type="submit" btnText={<><FiLock aria-hidden="true" /> Create private account</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929]" />
+              <p className="text-[11px] leading-relaxed text-[#8A8A8A]">We will email you a secure verification link. Your password is encrypted and never stored in this browser.</p>
+              <Button type="submit" disabled={submitting} btnText={<><FiLock aria-hidden="true" /> {submitting ? "Creating account..." : "Create private account"}</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60" />
             </form>
             <p className="mt-5 text-center text-xs text-[#756F66]">Already a client? <Link to="/login" className="cursor-pointer font-medium text-[#171512] underline underline-offset-4">Sign in</Link></p>
           </section>
