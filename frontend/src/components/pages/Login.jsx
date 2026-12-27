@@ -1,10 +1,13 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { FiEye, FiEyeOff, FiLock } from "react-icons/fi";
 import Button from "../Button";
 import Container from "../Container";
 import { useShop } from "../../context/ShopContext";
 import { getErrorMessage } from "../../services/api";
+import { googleLoginRequest } from "../../services/authApi";
+import { resendVerificationRequest } from "../../services/authApi";
+import { GoogleLogin } from "@react-oauth/google";
 
 const privileges = [
   "01. Priority seasonal access",
