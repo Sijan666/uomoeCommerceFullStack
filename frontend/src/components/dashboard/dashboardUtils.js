@@ -1,4 +1,57 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../../services/api";
+import { normalizeProduct } from "../../services/mappers";
+import { fetchProducts } from "../../services/productApi";
+
+const DEFAULT_LOW_STOCK_THRESHOLD = 5;
+
+export async function fetchLowStockProducts(threshold = DEFAULT_LOW_STOCK_THRESHOLD) {
+  const requested = Number(threshold);
+  const safeThreshold = Number.isFinite(requested)
+    ? Math.max(0, requested)
+    : DEFAULT_LOW_STOCK_THRESHOLD;
+
+  try {
+    const response = await api.get(
+      `/admin/inventory/low-stock?threshold=${encodeURIComponent(safeThreshold)}`,
+    );
+    const list = Array.isArray(response?.data)
+      ? response.data
+      : Array.isArray(response?.products)
+        ? response.products
+        : [];
+
+    return list
+      .map(normalizeProduct)
+      .filter((product) => Number(product.stock) <= safeThreshold)
+      .sort((a, b) => Number(a.stock) - Number(b.stock));
+  } catch {
+    try {
+      const products = await fetchProducts();
+      return (Array.isArray(products) ? products : [])
+        .filter((product) => Number(product?.stock) <= safeThreshold)
+        .sort((a, b) => Number(a?.stock) - Number(b?.stock));
+    } catch {
+      return [];
+    }
+  }
+}
+
+export async function fetchUsers() {
+  const response = await api.get("/admin/users");
+  const list = Array.isArray(response?.data) ? response.data : [];
+
+  return list.map((account = {}) => ({
+    id: account._id || account.id || "",
+    _id: account._id || account.id || "",
+    fullName: account.fullName || account.name || "",
+    email: account.email || "",
+    role: account.role || "user",
+    isVerified: Boolean(account.isVerified),
+    authProvider: account.authProvider === "google" ? "google" : "local",
+    createdAt: account.createdAt || "",
+  }));
+}
 
 export const ADMIN_EVENT = "uomo-admin-update";
 export const ADMIN_CATALOG_KEY = "uomo_admin_catalog_v1";
