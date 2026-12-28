@@ -91,8 +91,14 @@ export function ShopProvider({ children }) {
   const [shipping, setShipping] = useState("Standard Atelier Delivery");
   const [user, setUser] = useState(null);
   const [orders, setOrders] = useState([]);
+  const [commerceError, setCommerceError] = useState("");
+  const cartItemsRef = useRef([]);
+  const cartSummaryRef = useRef(EMPTY_CART_SUMMARY);
+  const wishlistProductsRef = useRef([]);
   const cartQueueRef = useRef(Promise.resolve());
   const wishlistQueueRef = useRef(Promise.resolve());
+  const cartVersionRef = useRef(0);
+  const wishlistVersionRef = useRef(0);
   const sessionVersionRef = useRef(0);
 
   const subtotal = Number(cartSummary.subtotal) || 0;
@@ -123,8 +129,19 @@ export function ShopProvider({ children }) {
   }, [location.pathname, location.search, navigate]);
 
   const applyCartState = useCallback((data) => {
-    setCart(data.items);
-    setCartSummary(data.summary);
+    const items = Array.isArray(data?.items) ? data.items : [];
+    const summary = data?.summary || EMPTY_CART_SUMMARY;
+    cartItemsRef.current = items;
+    cartSummaryRef.current = summary;
+    setCart(items);
+    setCartSummary(summary);
+  }, []);
+
+  const applyWishlistState = useCallback((items) => {
+    const nextItems = Array.isArray(items) ? items : [];
+    wishlistProductsRef.current = nextItems;
+    setWishlistProducts(nextItems);
+    return mapWishlist(nextItems);
   }, []);
 
   const clearCoupon = useCallback(() => {
@@ -133,12 +150,19 @@ export function ShopProvider({ children }) {
   }, []);
 
   const clearCommerceState = useCallback(() => {
-    setCart([]);
-    setCartSummary(EMPTY_CART_SUMMARY);
-    setWishlistProducts([]);
+    applyCartState({ items: [], summary: EMPTY_CART_SUMMARY });
+    applyWishlistState([]);
     setOrders([]);
+    setCommerceError("");
     clearCoupon();
-  }, [clearCoupon]);
+  }, [applyCartState, applyWishlistState, clearCoupon]);
+
+  const reportCommerceError = useCallback((error, fallbackMessage) => {
+    const message = getErrorMessage(error, fallbackMessage);
+    console.error(`[ERROR] ${message}`);
+    setCommerceError(message);
+    return message;
+  }, []);
 
   const refreshProducts = useCallback(async () => {
     const [productResult, categoryResult] = await Promise.allSettled([
@@ -193,9 +217,8 @@ export function ShopProvider({ children }) {
 
   const loadWishlist = useCallback(async () => {
     const items = await fetchWishlist();
-    setWishlistProducts(items);
-    return mapWishlist(items);
-  }, []);
+    return applyWishlistState(items);
+  }, [applyWishlistState]);
 
   useEffect(() => {
     let active = true;
@@ -244,7 +267,7 @@ export function ShopProvider({ children }) {
             });
           }
           if (wishlistResult.status === "fulfilled") {
-            setWishlistProducts(wishlistResult.value);
+            applyWishlistState(wishlistResult.value);
           }
           if (ordersResult.status === "fulfilled") {
             setOrders(ordersResult.value);
@@ -266,7 +289,7 @@ export function ShopProvider({ children }) {
     return () => {
       active = false;
     };
-  }, [applyCartState, clearCommerceState]);
+  }, [applyCartState, applyWishlistState, clearCommerceState]);
 
   useEffect(() => {
     const handleAuthExpired = () => {
@@ -314,14 +337,13 @@ export function ShopProvider({ children }) {
           summary: cartResult.value.summary,
         });
       } else {
-        setCart([]);
-        setCartSummary(EMPTY_CART_SUMMARY);
+        applyCartState({ items: [], summary: EMPTY_CART_SUMMARY });
       }
 
       if (wishlistResult.status === "fulfilled") {
-        setWishlistProducts(wishlistResult.value);
+        applyWishlistState(wishlistResult.value);
       } else {
-        setWishlistProducts([]);
+        applyWishlistState([]);
       }
 
       if (ordersResult.status === "fulfilled") {
@@ -330,11 +352,39 @@ export function ShopProvider({ children }) {
         setOrders([]);
       }
     },
-    [applyCartState, clearCommerceState],
+    [applyCartState, applyWishlistState, clearCommerceState],
   );
 
   const runCartMutation = useCallback(
-    (operation, { clearPromo = true } = {}) => {
+    async (operation, optimisticItems, { clearPromo = true } = {}) => {
+      setCommerceError("");
+      const version = ++cartVersionRef.current;
+
+      const snapshot = {
+        items: cartItemsRef.current,
+        summary: cartSummaryRef.current,
+      };
+
+      const nextItems =
+        typeof optimisticItems === "function"
+          ? optimisticItems(snapshot.items)
+          : optimisticItems;
+
+      if (Array.isArray(nextItems)) {
+        const summary = normalizeCartSummary({}, nextItems);
+        cartItemsRef.current = nextItems;
+        cartSummaryRef.current = summary;
+        setCart(nextItems);
+        setCartSummary(summary);
+      }
+
+      const revert = () => {
+        cartItemsRef.current = snapshot.items;
+        cartSummaryRef.current = snapshot.summary;
+        setCart(snapshot.items);
+        setCartSummary(snapshot.summary);
+      };
+
       const task = cartQueueRef.current
         .catch(() => {})
         .then(async () => {
@@ -343,22 +393,32 @@ export function ShopProvider({ children }) {
           }
 
           const result = await operation(user);
-          const nextCart = await fetchCart(user.id);
-          applyCartState(nextCart);
+          if (result && version === cartVersionRef.current) {
+            applyCartState(result);
+          }
           if (clearPromo) clearCoupon();
+          if (version === cartVersionRef.current) {
+            setCommerceError("");
+          }
           return result;
         });
 
       cartQueueRef.current = task.catch(() => {});
-      return task;
+
+      try {
+        return await task;
+      } catch (error) {
+        revert();
+        reportCommerceError(error, "Could not update your bag.");
+        throw error;
+      }
     },
-    [applyCartState, clearCoupon, user],
+    [applyCartState, clearCoupon, reportCommerceError, user],
   );
 
   const refreshCart = useCallback(async () => {
     if (!user || !isCustomerAccount(user) || !getToken()) {
-      setCart([]);
-      setCartSummary(EMPTY_CART_SUMMARY);
+      applyCartState({ items: [], summary: EMPTY_CART_SUMMARY });
       return { items: [], summary: EMPTY_CART_SUMMARY };
     }
 
@@ -375,66 +435,122 @@ export function ShopProvider({ children }) {
       if (!productId) return false;
 
       const quantity = Math.max(1, Math.floor(Number(options.quantity) || 1));
+      const optimisticItem = {
+        cartId: `optimistic-${productId}`,
+        id: productId,
+        productId,
+        title: item.title || "Product",
+        slug: item.slug || "",
+        price: Number(item.offerPrice ?? item.price) || 0,
+        originalPrice: Number(item.price) || 0,
+        image: item.thumbnail || item.images?.[0] || item.image || "",
+        thumbnail: item.thumbnail || item.images?.[0] || item.image || "",
+        quantity,
+        stock: Number(item.stock) || 0,
+        size: options.size || item.size || item.sizes?.[0] || "",
+        color: options.color || item.color || item.colors?.[0] || "",
+        product: item,
+        owner: user?.id || user?._id || "",
+      };
 
-      try {
-        await runCartMutation(() => addCartItem(productId, quantity));
-        return true;
-      } catch (error) {
-        throw error;
-      }
+      const optimisticItems = (items) => {
+        const existingIndex = items.findIndex((row) => String(row.id) === String(productId));
+
+        if (existingIndex >= 0) {
+          return items.map((row, index) =>
+            index === existingIndex
+              ? { ...row, quantity: Number(row.quantity || 0) + quantity }
+              : row,
+          );
+        }
+
+        return [...items, optimisticItem];
+      };
+
+      await runCartMutation(() => addCartItem(productId, quantity), optimisticItems);
+      return true;
     },
-    [requireCustomer, runCartMutation],
+    [requireCustomer, runCartMutation, user],
   );
 
   const changeQuantity = useCallback(
     async (id, delta, size, color) => {
       if (!requireCustomer()) return false;
 
-      const row = cart.find(
-        (item) =>
-          String(item.id) === String(id) &&
-          (size == null || item.size === size) &&
-          (color == null || item.color === color),
-      ) || cart.find((item) => String(item.id) === String(id));
+      const findRow = (items) =>
+        items.find(
+          (item) =>
+            String(item.id) === String(id) &&
+            (size == null || item.size === size) &&
+            (color == null || item.color === color),
+        ) || items.find((item) => String(item.id) === String(id));
 
+      const row = findRow(cartItemsRef.current);
       if (!row?.cartId) return false;
 
       const amount = Math.abs(Number(delta) || 1);
       const type = Number(delta) >= 0 ? "plus" : "minus";
 
+      const optimisticItems = (items) => {
+        const target = findRow(items);
+        if (!target) return items;
+
+        const nextQuantity =
+          type === "plus"
+            ? Number(target.quantity || 0) + amount
+            : Number(target.quantity || 0) - amount;
+
+        if (nextQuantity < 1) {
+          return items.filter((entry) => entry.cartId !== target.cartId);
+        }
+
+        return items.map((entry) =>
+          entry.cartId === target.cartId ? { ...entry, quantity: nextQuantity } : entry,
+        );
+      };
+
       try {
-        await runCartMutation(() => updateCartQuantity(row.cartId, type, amount));
+        await runCartMutation(
+          () => updateCartQuantity(row.cartId, type, amount),
+          optimisticItems,
+        );
         return true;
-      } catch (error) {
-        console.error(getErrorMessage(error, "Could not update bag quantity."));
+      } catch {
         return false;
       }
     },
-    [cart, requireCustomer, runCartMutation],
+    [requireCustomer, runCartMutation],
   );
 
   const removeFromCart = useCallback(
     async (id, size, color) => {
       if (!requireCustomer()) return false;
 
-      const row = cart.find(
-        (item) =>
-          String(item.id) === String(id) &&
-          (size == null || item.size === size) &&
-          (color == null || item.color === color),
-      ) || cart.find((item) => String(item.id) === String(id));
+      const findRow = (items) =>
+        items.find(
+          (item) =>
+            String(item.id) === String(id) &&
+            (size == null || item.size === size) &&
+            (color == null || item.color === color),
+        ) || items.find((item) => String(item.id) === String(id));
 
+      const row = findRow(cartItemsRef.current);
       if (!row?.cartId) return false;
 
+      const optimisticItems = (items) => {
+        const target = findRow(items);
+        if (!target) return items;
+        return items.filter((entry) => entry.cartId !== target.cartId);
+      };
+
       try {
-        await runCartMutation(() => removeCartItem(row.cartId));
+        await runCartMutation(() => removeCartItem(row.cartId), optimisticItems);
         return true;
-      } catch (error) {
-        console.error(getErrorMessage(error, "Could not remove item from bag."));
+      } catch {
         return false;
       }
     },
-    [cart, requireCustomer, runCartMutation],
+    [requireCustomer, runCartMutation],
   );
 
   const applyCoupon = useCallback(
@@ -471,13 +587,25 @@ export function ShopProvider({ children }) {
     [cart.length, clearCoupon, requireCustomer],
   );
 
-  const updateWishlistState = useCallback((items) => {
-    setWishlistProducts(items);
-    return mapWishlist(items);
-  }, []);
-
   const runWishlistMutation = useCallback(
-    (operation) => {
+    async (operation, optimisticItems) => {
+      setCommerceError("");
+      const version = ++wishlistVersionRef.current;
+
+      const snapshot = wishlistProductsRef.current;
+      const nextItems =
+        typeof optimisticItems === "function"
+          ? optimisticItems(snapshot)
+          : optimisticItems;
+
+      if (Array.isArray(nextItems)) {
+        applyWishlistState(nextItems);
+      }
+
+      const revert = () => {
+        applyWishlistState(snapshot);
+      };
+
       const task = wishlistQueueRef.current
         .catch(() => {})
         .then(async () => {
@@ -485,36 +613,60 @@ export function ShopProvider({ children }) {
             throw new Error("Sign in with a customer account to save pieces.");
           }
           const items = await operation();
-          return updateWishlistState(items);
+          if (version === wishlistVersionRef.current) {
+            applyWishlistState(items);
+            setCommerceError("");
+          }
+          return items;
         });
 
       wishlistQueueRef.current = task.catch(() => {});
-      return task;
+
+      try {
+        return await task;
+      } catch (error) {
+        revert();
+        reportCommerceError(error, "Could not update your wishlist.");
+        throw error;
+      }
     },
-    [updateWishlistState, user],
+    [applyWishlistState, reportCommerceError, user],
   );
 
   const toggleWishlist = useCallback(
     async (productId) => {
       if (!requireCustomer() || !productId) return false;
 
-      const alreadySaved = wishlistProducts.some(
+      const currentItems = wishlistProductsRef.current;
+      const alreadySaved = currentItems.some(
         (product) => String(product.id) === String(productId),
       );
+      const product =
+        currentItems.find((entry) => String(entry.id) === String(productId)) ||
+        products.find((entry) => String(entry.id) === String(productId));
+
+      const optimisticItems = (items) => {
+        if (alreadySaved) {
+          return items.filter((entry) => String(entry.id) !== String(productId));
+        }
+        if (!product) return items;
+        return [...items, product];
+      };
 
       try {
-        await runWishlistMutation(() =>
-          alreadySaved
-            ? removeWishlistItem(productId)
-            : addWishlistItem(productId),
+        await runWishlistMutation(
+          () =>
+            alreadySaved
+              ? removeWishlistItem(productId)
+              : addWishlistItem(productId),
+          optimisticItems,
         );
         return true;
-      } catch (error) {
-        console.error(getErrorMessage(error, "Could not update your wishlist."));
+      } catch {
         return false;
       }
     },
-    [requireCustomer, runWishlistMutation, wishlistProducts],
+    [products, requireCustomer, runWishlistMutation],
   );
 
   const moveWishlistToCart = useCallback(
@@ -522,27 +674,23 @@ export function ShopProvider({ children }) {
       if (!requireCustomer()) return false;
 
       const product =
-        wishlistProducts.find((entry) => String(entry.id) === String(productId)) ||
+        wishlistProductsRef.current.find((entry) => String(entry.id) === String(productId)) ||
         products.find((entry) => String(entry.id) === String(productId));
 
       if (!product) return false;
 
       try {
         await addToCart(product, { quantity: 1 });
-        await runWishlistMutation(() => removeWishlistItem(productId));
+        await runWishlistMutation(
+          () => removeWishlistItem(productId),
+          (items) => items.filter((entry) => String(entry.id) !== String(productId)),
+        );
         return true;
-      } catch (error) {
-        console.error(getErrorMessage(error, "Could not move the piece to your bag."));
+      } catch {
         return false;
       }
     },
-    [
-      addToCart,
-      products,
-      requireCustomer,
-      runWishlistMutation,
-      wishlistProducts,
-    ],
+    [addToCart, products, requireCustomer, runWishlistMutation],
   );
 
   const register = useCallback((details = {}) => registerRequest(details), []);
@@ -667,11 +815,7 @@ export function ShopProvider({ children }) {
       };
 
       const result = await createPayment(payload);
-      try {
-        await refreshOrders(user);
-      } catch {
-        // Payment redirect should not be blocked by order list refresh.
-      }
+      refreshOrders(user).catch(() => {});
       redirectToPayment(result.paymentUrl);
       return result;
     },
@@ -709,11 +853,7 @@ export function ShopProvider({ children }) {
         paymentMethod: order.paymentMethod || "Credit / Debit Card",
       });
 
-      try {
-        await refreshOrders(user);
-      } catch {
-        // Payment redirect should not be blocked by order list refresh.
-      }
+      refreshOrders(user).catch(() => {});
       redirectToPayment(result.paymentUrl);
       return result;
     },
@@ -833,6 +973,7 @@ export function ShopProvider({ children }) {
       total,
       user,
       orders,
+      commerceError,
       refreshProducts,
       refreshSettings,
       refreshBoutiques,
@@ -887,6 +1028,7 @@ export function ShopProvider({ children }) {
       total,
       user,
       orders,
+      commerceError,
       refreshProducts,
       refreshSettings,
       refreshBoutiques,
