@@ -9,7 +9,7 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$
 const createCoupon = async (req, res) => {
     try {
         const { couponType, couponAmount, minimumAmount, status, expiryDate } = req.body
-        const owner = req.user ? req.user._id : req.body.owner
+        const owner = req.user ? req.user._id : null
         const code = String(req.body.code || "").trim().toUpperCase()
 
         if (!code || !couponType || couponAmount === undefined || couponAmount === "" || !owner) {
