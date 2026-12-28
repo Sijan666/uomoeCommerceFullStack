@@ -213,16 +213,14 @@ const Checkout = () => {
 
     try {
       if (saveAddress && user?.email) {
-        try {
-          await updateProfile({
-            address: shippingAddress.street.trim(),
-            city: shippingAddress.city.trim(),
-            postalCode: shippingAddress.postalCode.trim(),
-            country: shippingAddress.country.trim(),
-          });
-        } catch {
+        updateProfile({
+          address: shippingAddress.street.trim(),
+          city: shippingAddress.city.trim(),
+          postalCode: shippingAddress.postalCode.trim(),
+          country: shippingAddress.country.trim(),
+        }).catch(() => {
           // Address saving is optional and must not block payment initiation.
-        }
+        });
       }
 
       await startPayment({
@@ -243,10 +241,11 @@ const Checkout = () => {
         total: finalTotal,
       });
     } catch (error) {
-      setIsSubmitting(false);
       setFormError(
         getErrorMessage(error, "We could not start secure payment. Please review your bag and try again."),
       );
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
