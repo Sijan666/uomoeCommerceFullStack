@@ -1,4 +1,5 @@
 const axios = require('axios')
+const mongoose = require('mongoose')
 let Cart = require('../models/cartSchema')
 let Coupon = require('../models/couponSchema')
 let Order = require('../models/orderSchema')
@@ -13,12 +14,29 @@ const {
 } = require('../utils/orderHelpers')
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const AAMARPAY_TIMEOUT_MS = 15000
+
+const fetchWithTimeout = async (url, options = {}, timeoutMs = AAMARPAY_TIMEOUT_MS) => {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+
+    try {
+        return await fetch(url, { ...options, signal: controller.signal })
+    } catch (error) {
+        if (error && error.name === "AbortError") {
+            throw new Error(`Payment gateway request timed out after ${timeoutMs}ms`)
+        }
+        throw error
+    } finally {
+        clearTimeout(timeoutId)
+    }
+}
 
 const findCouponByCode = (code) => {
     const normalizedCode = String(code || "").trim().toUpperCase()
     return Coupon.findOne({
         code: new RegExp(`^${escapeRegex(normalizedCode)}$`, "i")
-    })
+    }).lean()
 }
 
 const getOrderCustomerFields = (body = {}, fallbackOrder = null) => {
@@ -46,16 +64,28 @@ const getOrderCustomerFields = (body = {}, fallbackOrder = null) => {
 const paymentController = async (req, res) => {
     try {
         let { desc, cus_name, cus_email, cus_add1, cus_add2, cus_city, cus_state, cus_postcode, cus_phone, coupon, paymentMethod } = req.body
-        let owner = req.user ? req.user._id : req.body.owner
+        const owner = req.user ? req.user._id : null
 
-        if (!desc || !cus_name || !cus_email || !cus_add1 || !cus_city || !cus_state || !cus_postcode || !cus_phone || !owner) {
+        if (!owner) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
+
+        if (!desc || !cus_name || !cus_email || !cus_add1 || !cus_city || !cus_state || !cus_postcode || !cus_phone) {
             return res.status(400).json({
                 success: false,
                 message: "Please fill all the required fields"
             })
         }
 
-        let findCart = await Cart.find({ owner }).populate('productId').lean()
+        const normalizedCoupon = coupon ? String(coupon).trim().toUpperCase() : ""
+
+        const [findCart, appliedCoupon] = await Promise.all([
+            Cart.find({ owner }).populate('productId').lean(),
+            normalizedCoupon ? findCouponByCode(normalizedCoupon) : Promise.resolve(null),
+        ])
 
         if (!findCart || findCart.length == 0) {
             return res.status(400).json({
@@ -89,12 +119,8 @@ const paymentController = async (req, res) => {
         const tax = roundMoney(Math.max(0, Number(req.body.tax) || 0))
 
         let discount = 0
-        let appliedCoupon = null
-        const normalizedCoupon = coupon ? String(coupon).trim().toUpperCase() : ""
 
         if (normalizedCoupon) {
-            appliedCoupon = await findCouponByCode(normalizedCoupon)
-
             if (!appliedCoupon) {
                 return res.status(404).json({
                     success: false,
@@ -151,7 +177,7 @@ const paymentController = async (req, res) => {
             cus_phone
         })
 
-        const response = await fetch("https://sandbox.aamarpay.com/jsonpost.php", {
+        const response = await fetchWithTimeout("https://sandbox.aamarpay.com/jsonpost.php", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -218,7 +244,7 @@ const paymentController = async (req, res) => {
             data,
         })
     } catch (error) {
-        console.error("aamarPay error:", error.message)
+        console.error("[ERROR] aamarPay payment initiation failed:", error.message)
 
         return res.status(500).json({
             success: false,
@@ -232,9 +258,16 @@ const paymentController = async (req, res) => {
 const paymentVerifyController = async (req, res) => {
     try {
         let { tran_id } = req.params
-        let owner = req.user ? req.user._id : req.params.owner
+        const owner = req.user ? req.user._id : null
 
-        if (!tran_id || !owner) {
+        if (!owner) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
+
+        if (!tran_id) {
             return res.status(400).json({
                 success: false,
                 message: "Please provide both tran_id and owner"
@@ -279,6 +312,7 @@ const paymentVerifyController = async (req, res) => {
         const response = await axios.get(
             `https://sandbox.aamarpay.com/api/v1/trxcheck/request.php?request_id=${tran_id}&store_id=${store_id}&signature_key=${signature_key}&type=json`,
             {
+                timeout: AAMARPAY_TIMEOUT_MS,
                 headers: {
                     "Content-Type": "application/json",
                 },
@@ -347,16 +381,30 @@ const paymentVerifyController = async (req, res) => {
 const reOrderController = async (req, res) => {
     try {
         let { orderId } = req.body
-        let owner = req.user ? req.user._id : req.body.owner
+        const owner = req.user ? req.user._id : null
 
-        if (!orderId || !owner) {
+        if (!owner) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
+
+        if (!orderId) {
             return res.status(400).json({
                 success: false,
                 message: "Order ID and owner are required"
             })
         }
 
-        let orderData = await Order.findOne({ _id: orderId, owner })
+        if (!mongoose.isValidObjectId(orderId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid order id"
+            })
+        }
+
+        let orderData = await Order.findOne({ _id: orderId, owner }).lean()
 
         if (!orderData) {
             return res.status(404).json({
@@ -365,58 +413,89 @@ const reOrderController = async (req, res) => {
             })
         }
 
+        const orderLines = (orderData.products || []).map((item) => ({
+            productId: getOrderProductId(item),
+            quantity: getOrderLineQuantity(item) || 1
+        }))
+
         let added = []
         let skipped = []
 
-        for (const item of orderData.products) {
-            const productId = getOrderProductId(item)
-            const quantity = getOrderLineQuantity(item) || 1
-
-            if (!productId) {
+        const validLines = []
+        for (const line of orderLines) {
+            if (!line.productId || !mongoose.isValidObjectId(line.productId)) {
                 skipped.push({
-                    productId,
-                    quantity,
+                    productId: line.productId,
+                    quantity: line.quantity,
                     reason: "Product not found"
                 })
                 continue
             }
+            validLines.push(line)
+        }
 
-            const existingProduct = await Product.findOne({ _id: productId })
+        if (validLines.length > 0) {
+            const productIds = [...new Set(validLines.map((line) => String(line.productId)))]
 
-            if (!existingProduct) {
-                skipped.push({
-                    productId,
-                    quantity,
-                    reason: "Product not found"
-                })
-                continue
-            }
+            const [products, existingCarts] = await Promise.all([
+                Product.find({ _id: { $in: productIds } }).select("_id stock").lean(),
+                Cart.find({ owner, productId: { $in: productIds } }).lean(),
+            ])
 
-            const existingCart = await Cart.findOne({ productId, owner })
-            const currentQuantity = existingCart ? existingCart.quantity : 0
+            const productMap = new Map(products.map((product) => [String(product._id), product]))
+            const cartMap = new Map(existingCarts.map((cart) => [String(cart.productId), cart]))
+            const bulkOps = []
 
-            if (existingProduct.stock >= currentQuantity + quantity) {
-                if (existingCart) {
-                    existingCart.quantity = existingCart.quantity + quantity
-                    await existingCart.save()
-                } else {
-                    await new Cart({
-                        productId,
-                        quantity,
-                        owner
-                    }).save()
+            for (const line of validLines) {
+                const existingProduct = productMap.get(String(line.productId))
+
+                if (!existingProduct) {
+                    skipped.push({
+                        productId: line.productId,
+                        quantity: line.quantity,
+                        reason: "Product not found"
+                    })
+                    continue
                 }
 
-                added.push({
-                    productId,
-                    quantity
-                })
-            } else {
-                skipped.push({
-                    productId,
-                    quantity,
-                    reason: "Insufficient stock"
-                })
+                const existingCart = cartMap.get(String(line.productId))
+                const currentQuantity = existingCart ? Number(existingCart.quantity) || 0 : 0
+
+                if (Number(existingProduct.stock) >= currentQuantity + line.quantity) {
+                    if (existingCart) {
+                        bulkOps.push({
+                            updateOne: {
+                                filter: { _id: existingCart._id, owner },
+                                update: { $set: { quantity: currentQuantity + line.quantity } }
+                            }
+                        })
+                    } else {
+                        bulkOps.push({
+                            insertOne: {
+                                document: {
+                                    productId: existingProduct._id,
+                                    quantity: line.quantity,
+                                    owner
+                                }
+                            }
+                        })
+                    }
+
+                    added.push({
+                        productId: line.productId,
+                        quantity: line.quantity
+                    })
+                } else {
+                    skipped.push({
+                        productId: line.productId,
+                        quantity: line.quantity,
+                        reason: "Insufficient stock"
+                    })
+                }
+            }
+
+            if (bulkOps.length > 0) {
+                await Cart.bulkWrite(bulkOps)
             }
         }
 
@@ -447,6 +526,13 @@ const retryPaymentController = async (req, res) => {
             })
         }
 
+        if (!mongoose.isValidObjectId(orderId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid order id"
+            })
+        }
+
         let order = await Order.findOne({ _id: orderId })
 
         if (!order) {
@@ -472,13 +558,26 @@ const retryPaymentController = async (req, res) => {
             })
         }
 
-        for (const item of order.products || []) {
-            const productId = getOrderProductId(item)
-            const quantity = getOrderLineQuantity(item)
+        const orderLines = (order.products || [])
+            .map((item) => ({
+                productId: getOrderProductId(item),
+                quantity: getOrderLineQuantity(item)
+            }))
+            .filter((line) => line.productId && line.quantity > 0)
 
-            if (!productId || quantity <= 0) continue
+        const productIds = [...new Set(orderLines.map((line) => String(line.productId)))]
 
-            const product = await Product.findById(productId)
+        const [products, existingCoupon] = await Promise.all([
+            productIds.length > 0
+                ? Product.find({ _id: { $in: productIds } }).select("_id title stock").lean()
+                : Promise.resolve([]),
+            order.coupon ? findCouponByCode(order.coupon) : Promise.resolve(null),
+        ])
+
+        const productMap = new Map(products.map((product) => [String(product._id), product]))
+
+        for (const line of orderLines) {
+            const product = productMap.get(String(line.productId))
 
             if (!product) {
                 return res.status(400).json({
@@ -487,7 +586,7 @@ const retryPaymentController = async (req, res) => {
                 })
             }
 
-            if (Number(product.stock) < quantity) {
+            if (Number(product.stock) < line.quantity) {
                 return res.status(400).json({
                     success: false,
                     message: `Insufficient stock for ${product.title}`
@@ -496,8 +595,6 @@ const retryPaymentController = async (req, res) => {
         }
 
         if (order.coupon) {
-            const existingCoupon = await findCouponByCode(order.coupon)
-
             if (!existingCoupon || existingCoupon.status !== "active") {
                 return res.status(400).json({
                     success: false,
@@ -536,7 +633,7 @@ const retryPaymentController = async (req, res) => {
             cus_phone: cus_phone || customerFields.phone
         })
 
-        const response = await fetch("https://sandbox.aamarpay.com/jsonpost.php", {
+        const response = await fetchWithTimeout("https://sandbox.aamarpay.com/jsonpost.php", {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -577,7 +674,7 @@ const retryPaymentController = async (req, res) => {
             data,
         })
     } catch (error) {
-        console.error("aamarPay retry error:", error.message)
+        console.error("[ERROR] aamarPay retry failed:", error.message)
 
         return res.status(500).json({
             success: false,
