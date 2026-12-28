@@ -4,6 +4,9 @@ const transporter = nodemailer.createTransport({
   service: "gmail",
   port: 587,
   secure: false,
+  connectionTimeout: 10000,
+  greetingTimeout: 10000,
+  socketTimeout: 15000,
   auth: {
     user: process.env.EMAIL_USER,
     pass: process.env.EMAIL_PASS,
@@ -29,10 +32,10 @@ async function verificationEmail(email , token) {
       `,
     });
     
-    console.log("Email sent successfully: ", info.messageId);
+    console.log("[INFO] Email sent successfully: ", info.messageId);
     return true;
   } catch (error) {
-    console.error("[EMAIL_ERROR] Error sending email: ", error);
+    console.error("[ERROR] Error sending email: ", error);
     return false;
   }
 }
@@ -50,10 +53,10 @@ async function forgetPassEmail(email , token) {
       `,
     });
     
-    console.log("Email sent successfully: ", info.messageId);
+    console.log("[INFO] Email sent successfully: ", info.messageId);
     return true;
   } catch (error) {
-    console.error("[EMAIL_ERROR] Error sending email: ", error);
+    console.error("[ERROR] Error sending email: ", error);
     return false;
   }
 }
@@ -71,10 +74,10 @@ async function notifyAdminEmail(email, name) {
       `,
     });
     
-    console.log("Email sent successfully: ", info.messageId);
+    console.log("[INFO] Email sent successfully: ", info.messageId);
     return true;
   } catch (error) {
-    console.error("Error sending email: ", error);
+    console.error("[ERROR] Error sending email: ", error);
     return false;
   }
 }
@@ -91,10 +94,10 @@ async function subCatAdminEmail(email, name) {
       `,
     });
     
-    console.log("Email sent successfully: ", info.messageId);
+    console.log("[INFO] Email sent successfully: ", info.messageId);
     return true;
   } catch (error) {
-    console.error("Error sending email: ", error);
+    console.error("[ERROR] Error sending email: ", error);
     return false;
   }
 }
