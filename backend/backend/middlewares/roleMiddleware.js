@@ -1,5 +1,68 @@
 const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
+const User = require("../models/userSchema");
+
+const USER_CACHE_TTL_MS = 30 * 1000;
+const USER_CACHE_MAX_ENTRIES = 500;
+const userCache = new Map();
+
+const toCacheKey = (userId) => String(userId);
+
+const getCachedUser = (userId) => {
+    const key = toCacheKey(userId);
+    const entry = userCache.get(key);
+    if (!entry) return null;
+
+    if (entry.expiresAt <= Date.now()) {
+        userCache.delete(key);
+        return null;
+    }
+
+    // Refresh recency so active sessions survive eviction pressure.
+    userCache.delete(key);
+    userCache.set(key, entry);
+    return entry.user;
+};
+
+const setCachedUser = (userId, user) => {
+    const key = toCacheKey(userId);
+
+    if (userCache.has(key)) {
+        userCache.delete(key);
+    } else if (userCache.size >= USER_CACHE_MAX_ENTRIES) {
+        const oldestKey = userCache.keys().next().value;
+        if (oldestKey !== undefined) userCache.delete(oldestKey);
+    }
+
+    userCache.set(key, {
+        user,
+        expiresAt: Date.now() + USER_CACHE_TTL_MS,
+    });
+};
+
+const invalidateUserCache = (userId) => {
+    if (userId === undefined || userId === null) return;
+    userCache.delete(toCacheKey(userId));
+};
+
+const loadUser = async (userId) => {
+    if (!userId || !mongoose.isValidObjectId(userId)) return null;
+
+    const cached = getCachedUser(userId);
+    if (cached) return cached;
+
+    const user = await User.findById(userId)
+        .select("_id role email isVerified")
+        .lean();
+
+    if (!user) {
+        invalidateUserCache(userId);
+        return null;
+    }
+
+    setCachedUser(userId, user);
+    return user;
+};
 
 // verify token helper
 const verifyToken = (req, res) => {
@@ -35,71 +98,59 @@ const verifyToken = (req, res) => {
     }
 };
 
-// any authenticated user
-const authMiddleware = async (req, res, next) => {
+const authorize = (allowedRoles, forbiddenStatus) => async (req, res, next) => {
     let decoded = verifyToken(req, res);
     if (!decoded) return;
 
-    // Verify user exists in umo_ecommerce database
     try {
-        const User = mongoose.model("User");
-        const existingUser = await User.findById(decoded._id);
+        const existingUser = await loadUser(req.user._id);
+
         if (!existingUser) {
             return res.status(401).json({
                 success: false,
                 message: "User not found in database",
             });
         }
+
+        if (!allowedRoles.includes(existingUser.role)) {
+            return res.status(forbiddenStatus).json({
+                success: false,
+                message: "you are not authorized",
+            });
+        }
+
+        req.user = {
+            ...req.user,
+            role: existingUser.role,
+            email: existingUser.email,
+            isVerified: existingUser.isVerified,
+        };
+
+        next();
     } catch (err) {
         return res.status(500).json({
             success: false,
             message: "Database error during auth check",
         });
     }
-
-    next();
 };
+
+// any authenticated user
+const authMiddleware = authorize(["user", "vendor", "admin"], 403);
 
 // admin
-const adminMiddleware = async (req, res, next) => {
-    let decoded = verifyToken(req, res);
-    if (!decoded) return;
-
-    if (decoded.role !== "admin") {
-        return res.status(401).json({
-            success: false,
-            message: "you are not authorized",
-        });
-    }
-    next();
-};
+const adminMiddleware = authorize(["admin"], 401);
 
 // vendor
-let vendorMiddleware = async (req, res, next) => {
-    let decoded = verifyToken(req, res);
-    if (!decoded) return;
-
-    if (decoded.role !== "vendor" && decoded.role !== "admin") {
-        return res.status(401).json({
-            success: false,
-            message: "you are not authorized",
-        });
-    }
-    next();
-};
+const vendorMiddleware = authorize(["vendor", "admin"], 401);
 
 // user
-let userMiddleware = async (req, res, next) => {
-    let decoded = verifyToken(req, res);
-    if (!decoded) return;
+const userMiddleware = authorize(["user"], 403);
 
-    if (decoded.role !== "user") {
-        return res.status(403).json({
-            success: false,
-            message: "you are not authorized",
-        });
-    }
-    next();
+module.exports = {
+    authMiddleware,
+    adminMiddleware,
+    vendorMiddleware,
+    userMiddleware,
+    invalidateUserCache,
 };
-
-module.exports = { authMiddleware, adminMiddleware, vendorMiddleware, userMiddleware };
