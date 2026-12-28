@@ -1,7 +1,17 @@
 const mongoose = require('mongoose')
-let Product = require('../models/productSchema');
-let Cart = require('../models/cartSchema');
+const Product = require('../models/productSchema');
+const Cart = require('../models/cartSchema');
 const { getCartSummary } = require('../utils/cartPricing');
+
+const getCartPayload = async (userId) => {
+    const carts = await Cart.find({ owner: userId }).populate("productId").lean();
+
+    return {
+        items: carts,
+        count: carts.length,
+        summary: getCartSummary(carts),
+    };
+};
 
 // create cart
 const createCart = async (req, res) => {
@@ -24,7 +34,19 @@ const createCart = async (req, res) => {
             });
         }
 
-        let existingProduct = await Product.findOne({ _id: productId });
+        if (!mongoose.isValidObjectId(productId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product id"
+            });
+        }
+
+        const requestedQuantity = Math.max(1, Math.floor(Number(quantity) || 1));
+
+        const [existingProduct, existingCart] = await Promise.all([
+            Product.findById(productId).select("_id stock").lean(),
+            Cart.findOne({ productId, owner: userId }),
+        ]);
 
         if (!existingProduct) {
             return res.status(404).json({
@@ -33,10 +55,8 @@ const createCart = async (req, res) => {
             });
         }
 
-        let existingCart = await Cart.findOne({ productId: productId, owner: userId });
-
         if (existingCart) {
-            let total = existingCart.quantity + Number(quantity);
+            let total = existingCart.quantity + requestedQuantity;
 
             if (total > existingProduct.stock) {
                 return res.status(400).json({
@@ -48,24 +68,33 @@ const createCart = async (req, res) => {
             // save updated cart quantity
             existingCart.quantity = total;
             await existingCart.save();
+
+            const payload = await getCartPayload(userId);
+
             return res.status(200).json({
                 success: true,
                 message: "Cart item quantity updated successfully",
-                data: existingCart
+                count: payload.count,
+                summary: payload.summary,
+                data: payload.items
             });
         }
 
-        if (existingProduct.stock >= Number(quantity)) {
-            let cart = await new Cart({
+        if (existingProduct.stock >= requestedQuantity) {
+            await new Cart({
                 productId,
-                quantity: Number(quantity),
+                quantity: requestedQuantity,
                 owner: userId
             }).save();
+
+            const payload = await getCartPayload(userId);
 
             return res.status(201).json({
                 success: true,
                 message: "Product added to cart successfully",
-                data: cart
+                count: payload.count,
+                summary: payload.summary,
+                data: payload.items
             });
         } else {
             return res.status(400).json({
@@ -103,9 +132,26 @@ const increDecre = async (req, res) => {
             });
         }
 
+        if (!mongoose.isValidObjectId(cartId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid cart item id"
+            });
+        }
+
+        if (type !== "plus" && type !== "minus") {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid Data"
+            });
+        }
+
+        const amount = Math.max(1, Math.floor(Number(quantity) || 1));
         let query = { _id: cartId, owner: userId };
 
-        let existingCart = await Cart.findOne(query).populate("productId");
+        let existingCart = await Cart.findOne(query)
+            .populate("productId", "stock")
+            .lean();
 
         if (!existingCart) {
             return res.status(404).json({
@@ -114,39 +160,46 @@ const increDecre = async (req, res) => {
             });
         }
 
+        let removed = false;
+
         // handle increment
         if (type == "plus") {
-            let total = existingCart.quantity + Number(quantity);
+            let total = existingCart.quantity + amount;
 
             if (existingCart.productId && total > existingCart.productId.stock) {
                 return res.status(400).json({
                     success: false,
                     message: "Requested quantity exceeds available stock"
                 });
-            } else {
-                existingCart.quantity = total;
             }
-        } else if (type == "minus") {
+
+            await Cart.updateOne(
+                { _id: existingCart._id, owner: userId },
+                { $set: { quantity: total } }
+            );
+        } else {
             // handle decrement and remove if below 1
-            existingCart.quantity = existingCart.quantity - Number(quantity);
+            let nextQuantity = existingCart.quantity - amount;
 
-            if (existingCart.quantity < 1) {
-                // delete cart if quantity becomes less than 1
-                await Cart.findByIdAndDelete(cartId);
-
-                return res.status(200).json({
-                    success: true,
-                    message: "Item removed from cart"
-                });
+            if (nextQuantity < 1) {
+                await Cart.deleteOne({ _id: existingCart._id, owner: userId });
+                removed = true;
+            } else {
+                await Cart.updateOne(
+                    { _id: existingCart._id, owner: userId },
+                    { $set: { quantity: nextQuantity } }
+                );
             }
         }
 
-        await existingCart.save();
+        const payload = await getCartPayload(userId);
 
         return res.status(200).json({
             success: true,
-            message: "Cart updated successfully",
-            data: existingCart
+            message: removed ? "Item removed from cart" : "Cart updated successfully",
+            count: payload.count,
+            summary: payload.summary,
+            data: payload.items
         });
     } catch (error) {
         return res.status(500).json({
@@ -186,7 +239,7 @@ const getCart = async (req, res) => {
             });
         }
 
-        let carts = await Cart.find({ owner: userId }).populate("productId");
+        let carts = await Cart.find({ owner: userId }).populate("productId").lean();
 
         if (!carts || carts.length == 0) {
             return res.status(200).json({
@@ -253,13 +306,14 @@ const removeCartItem = async (req, res) => {
             });
         }
 
-        const remainingCarts = await Cart.find({ owner: userId }).populate("productId");
+        const payload = await getCartPayload(userId);
 
         return res.status(200).json({
             success: true,
             message: "Item removed from cart",
-            summary: getCartSummary(remainingCarts),
-            data: remainingCarts
+            count: payload.count,
+            summary: payload.summary,
+            data: payload.items
         });
     } catch (error) {
         return res.status(500).json({
@@ -288,6 +342,13 @@ const clearCart = async (req, res) => {
             success: true,
             message: "Cart cleared successfully",
             deletedCount: result.deletedCount,
+            count: 0,
+            summary: {
+                totalItems: 0,
+                totalQuantity: 0,
+                subtotal: 0,
+                total: 0
+            },
             data: []
         });
     } catch (error) {
