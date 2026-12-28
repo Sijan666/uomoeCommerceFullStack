@@ -58,6 +58,7 @@ const Cart = () => {
     settings,
     wishlist,
     toggleWishlist,
+    commerceError,
   } = useShop();
   const [code, setCode] = useState(coupon || "");
   const [couponMessage, setCouponMessage] = useState("");
@@ -110,6 +111,11 @@ const Cart = () => {
             >
               <div className="h-full bg-[#171512]" style={{ width: `${shippingProgress}%` }} />
             </div>
+            {commerceError && (
+              <p role="alert" className="mt-3 text-xs text-[#C32929]">
+                {commerceError}
+              </p>
+            )}
           </div>
         </Container>
       </header>
