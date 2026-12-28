@@ -3,6 +3,7 @@ const Categories = require('../models/categorySchema')
 const SubCategory = require('../models/subCategorySchema')
 const Product = require('../models/productSchema')
 const Cart = require('../models/cartSchema')
+const { invalidateUserCache } = require('../middlewares/roleMiddleware')
 const Category = Categories
 
 // all users
@@ -76,6 +77,7 @@ const deleteUserController = async (req, res) => {
         }
 
         const deletedUser = await User.findByIdAndDelete(id);
+        invalidateUserCache(id);
 
         return res.status(200).json({
             success: true,
@@ -169,6 +171,7 @@ const updateUserController = async (req,res) => {
                 message: "user not found"
             })
         }
+        invalidateUserCache(id);
         return res.status(200).json({
             success : true,
             message : "User updated successfully",
@@ -307,7 +310,7 @@ const createCategoryController = async (req, res) => {
         const category = await new Categories({
             name: normalizedName,
             status: categoryStatusValue,
-            owner: req.user ? req.user._id : req.body.owner
+            owner: req.user ? req.user._id : null
         }).save();
 
         return res.status(201).json({
