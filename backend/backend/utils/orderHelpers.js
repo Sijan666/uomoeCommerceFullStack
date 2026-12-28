@@ -1,3 +1,4 @@
+const mongoose = require('mongoose')
 const Product = require('../models/productSchema')
 const Coupon = require('../models/couponSchema')
 
@@ -7,14 +8,18 @@ const findCouponByCode = (code) => {
     const normalizedCode = String(code || "").trim()
     return Coupon.findOne({
         code: new RegExp(`^${escapeRegex(normalizedCode)}$`, "i")
-    })
+    }).lean()
 }
 
 const getOrderProductId = (item) => {
     if (!item) return null
     const value = item.productId
     if (!value) return null
-    if (typeof value === "object") return value._id || value.id || null
+    if (value instanceof mongoose.Types.ObjectId) return value.toString()
+    if (typeof value === "object") {
+        if (value._bsontype === "ObjectId") return value.toString()
+        return value._id || value.id || null
+    }
     return value
 }
 
@@ -23,52 +28,66 @@ const getOrderLineQuantity = (item) => {
     return Number.isFinite(quantity) && quantity > 0 ? quantity : 0
 }
 
+const getOrderLines = (order) =>
+    (order?.products || [])
+        .map((item) => ({
+            productId: getOrderProductId(item),
+            quantity: getOrderLineQuantity(item)
+        }))
+        .filter((line) => line.productId && line.quantity > 0 && mongoose.isValidObjectId(line.productId))
+
 const decrementStockForOrder = async (order) => {
-    const adjustedLines = []
+    const lines = getOrderLines(order)
 
-    try {
-        for (const item of order.products || []) {
-            const productId = getOrderProductId(item)
-            const quantity = getOrderLineQuantity(item)
+    if (lines.length === 0) return
 
-            if (!productId || quantity <= 0) continue
-
+    const results = await Promise.all(
+        lines.map(async (line) => {
             const result = await Product.updateOne(
-                { _id: productId, stock: { $gte: quantity } },
-                { $inc: { stock: -quantity } }
+                { _id: line.productId, stock: { $gte: line.quantity } },
+                { $inc: { stock: -line.quantity } }
             )
 
-            if (result.modifiedCount === 0) {
-                const error = new Error(`Insufficient stock for product ${productId}`)
-                error.code = "INSUFFICIENT_STOCK"
-                throw error
+            return {
+                ...line,
+                modified: result.modifiedCount > 0
             }
+        })
+    )
 
-            adjustedLines.push({ productId, quantity })
-        }
-    } catch (error) {
-        for (const line of adjustedLines) {
-            await Product.updateOne(
-                { _id: line.productId },
-                { $inc: { stock: line.quantity } }
-            )
-        }
+    const failed = results.find((line) => !line.modified)
+
+    if (failed) {
+        await Promise.all(
+            results
+                .filter((line) => line.modified)
+                .map((line) =>
+                    Product.updateOne(
+                        { _id: line.productId },
+                        { $inc: { stock: line.quantity } }
+                    )
+                )
+        )
+
+        const error = new Error(`Insufficient stock for product ${failed.productId}`)
+        error.code = "INSUFFICIENT_STOCK"
         throw error
     }
 }
 
 const restoreStockForOrder = async (order) => {
-    for (const item of order.products || []) {
-        const productId = getOrderProductId(item)
-        const quantity = getOrderLineQuantity(item)
+    const lines = getOrderLines(order)
 
-        if (!productId || quantity <= 0) continue
+    if (lines.length === 0) return
 
-        await Product.updateOne(
-            { _id: productId },
-            { $inc: { stock: quantity } }
-        )
-    }
+    await Product.bulkWrite(
+        lines.map((line) => ({
+            updateOne: {
+                filter: { _id: line.productId },
+                update: { $inc: { stock: line.quantity } }
+            }
+        }))
+    )
 }
 
 const applyOrderStockAndCoupon = async (order) => {
