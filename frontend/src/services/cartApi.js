@@ -1,6 +1,17 @@
 import { api } from "./api";
 import { normalizeCartItem, normalizeCartSummary, normalizeCouponValidation } from "./mappers";
 
+const normalizeCartResponse = (response) => {
+  if (!response || !Array.isArray(response.data)) return null;
+
+  const items = response.data.map(normalizeCartItem).filter(Boolean);
+
+  return {
+    items,
+    summary: normalizeCartSummary(response.summary, items),
+  };
+};
+
 export async function fetchCart(ownerId) {
   if (!ownerId) {
     return {
@@ -26,7 +37,7 @@ export async function addCartItem(productId, quantity = 1) {
     quantity: Math.max(1, Number(quantity) || 1),
   });
 
-  return response?.data || null;
+  return normalizeCartResponse(response);
 }
 
 export async function updateCartQuantity(cartId, type, quantity = 1) {
@@ -36,11 +47,13 @@ export async function updateCartQuantity(cartId, type, quantity = 1) {
     quantity: Math.max(1, Number(quantity) || 1),
   });
 
-  return response?.data || null;
+  return normalizeCartResponse(response);
 }
 
 export async function removeCartItem(cartId) {
-  return api.delete(`/user/cart/${encodeURIComponent(cartId)}`);
+  const response = await api.delete(`/user/cart/${encodeURIComponent(cartId)}`);
+
+  return normalizeCartResponse(response);
 }
 
 export async function clearCart() {
