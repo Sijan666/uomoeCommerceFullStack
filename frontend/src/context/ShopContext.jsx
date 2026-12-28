@@ -71,7 +71,7 @@ const mapWishlist = (items = []) => ({
   products: items,
 });
 
-const isCustomerAccount = (account) => account?.backendRole === "user";
+const isCustomerAccount = (account) => account?.backendRole === "user" || account?.backendRole === "admin";
 
 const isAdminAccount = (account) => account?.backendRole === "admin";
 
