@@ -1,29 +1,37 @@
 const jwt = require("jsonwebtoken");
+const mongoose = require("mongoose");
 
 // verify token helper
 const verifyToken = (req, res) => {
     let authorizationToken = req.headers.authorization;
 
     if (!authorizationToken) {
-        res.status(401).json({
+        return res.status(419).json({
             success: false,
-            message: "token is missing",
+            message: "token is missing or expired",
         });
-        return null;
     }
 
     let token = authorizationToken.split(" ")[1];
 
     try {
         const decoded = jwt.verify(token, process.env.JWT_SECRET_ACCESS);
-        req.user = decoded;
+        // Normalize: accept _id, id, or userId from the decoded JWT payload
+        let userId = decoded._id || decoded.id || decoded.userId;
+        if (!userId) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized: invalid token payload",
+            });
+        }
+        // Attach the normalized userId and the full decoded payload
+        req.user = { _id: userId, ...decoded };
         return decoded;
     } catch (error) {
-        res.status(401).json({
+        return res.status(401).json({
             success: false,
             message: "invalid or expired token",
         });
-        return null;
     }
 };
 
@@ -31,6 +39,23 @@ const verifyToken = (req, res) => {
 const authMiddleware = async (req, res, next) => {
     let decoded = verifyToken(req, res);
     if (!decoded) return;
+
+    // Verify user exists in umo_ecommerce database
+    try {
+        const User = mongoose.model("User");
+        const existingUser = await User.findById(decoded._id);
+        if (!existingUser) {
+            return res.status(401).json({
+                success: false,
+                message: "User not found in database",
+            });
+        }
+    } catch (err) {
+        return res.status(500).json({
+            success: false,
+            message: "Database error during auth check",
+        });
+    }
 
     next();
 };
@@ -74,7 +99,6 @@ let userMiddleware = async (req, res, next) => {
             message: "you are not authorized",
         });
     }
-
     next();
 };
 
