@@ -5,6 +5,7 @@ let Coupon = require('../models/couponSchema')
 let Order = require('../models/orderSchema')
 let Product = require('../models/productSchema')
 let makePaymentPayload = require('../utils/paymentPayload')
+const { requirePaymentConfig } = require('../utils/paymentPayload')
 const { getEffectivePrice, getCartSummary, roundMoney } = require('../utils/cartPricing')
 const {
     getOrderProductId,
@@ -15,21 +16,120 @@ const {
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const AAMARPAY_TIMEOUT_MS = 15000
+const AAMARPAY_POST_URL = "https://sandbox.aamarpay.com/jsonpost.php"
+const AAMARPAY_VERIFY_URL = "https://sandbox.aamarpay.com/api/v1/trxcheck/request.php"
 
 const fetchWithTimeout = async (url, options = {}, timeoutMs = AAMARPAY_TIMEOUT_MS) => {
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
     try {
+        if (typeof fetch !== "function") {
+            const unsupportedError = new Error("Global fetch is unavailable in this Node runtime")
+            unsupportedError.code = "FETCH_UNAVAILABLE"
+            throw unsupportedError
+        }
         return await fetch(url, { ...options, signal: controller.signal })
     } catch (error) {
         if (error && error.name === "AbortError") {
-            throw new Error(`Payment gateway request timed out after ${timeoutMs}ms`)
+            const timeoutError = new Error(`Payment gateway request timed out after ${timeoutMs}ms`)
+            timeoutError.name = "AbortError"
+            timeoutError.code = "GATEWAY_TIMEOUT"
+            throw timeoutError
         }
         throw error
     } finally {
         clearTimeout(timeoutId)
     }
+}
+
+const validateGatewayUrl = (rawUrl) => {
+    try {
+        const parsedUrl = new URL(rawUrl)
+        if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+            throw new Error("Unsupported protocol")
+        }
+        return parsedUrl.toString()
+    } catch (error) {
+        const urlError = new Error("Invalid AamarPay gateway URL configuration")
+        urlError.code = "PAYMENT_CONFIG_ERROR"
+        throw urlError
+    }
+}
+
+const parseGatewayJson = (rawText, status) => {
+    const text = String(rawText || "").trim()
+
+    if (!text) {
+        const emptyError = new Error(`Payment gateway returned an empty response (HTTP ${status})`)
+        emptyError.code = "GATEWAY_INVALID_RESPONSE"
+        throw emptyError
+    }
+
+    try {
+        return JSON.parse(text)
+    } catch (parseError) {
+        const invalidError = new Error(`Payment gateway returned a non-JSON response (HTTP ${status})`)
+        invalidError.code = "GATEWAY_INVALID_RESPONSE"
+        throw invalidError
+    }
+}
+
+const requestAamarPay = async (payload) => {
+    const gatewayUrl = validateGatewayUrl(AAMARPAY_POST_URL)
+    const response = await fetchWithTimeout(gatewayUrl, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        body: JSON.stringify(payload),
+    })
+
+    const rawText = await response.text()
+
+    if (!response.ok) {
+        const httpError = new Error(`Payment gateway responded with HTTP ${response.status}`)
+        httpError.code = "GATEWAY_HTTP_ERROR"
+        httpError.status = response.status
+        throw httpError
+    }
+
+    return parseGatewayJson(rawText, response.status)
+}
+
+const getAvailableStock = (product) => {
+    const stock = Number(product?.stock)
+    return Number.isFinite(stock) ? stock : 0
+}
+
+const handlePaymentGatewayError = (res, error, fallbackMessage) => {
+    if (error?.name === "AbortError" || error?.code === "GATEWAY_TIMEOUT") {
+        return res.status(504).json({
+            success: false,
+            message: "Payment gateway timed out. Please try again."
+        })
+    }
+
+    if (error?.code === "PAYMENT_CONFIG_ERROR") {
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        })
+    }
+
+    if (error?.code === "GATEWAY_INVALID_RESPONSE" || error?.code === "GATEWAY_HTTP_ERROR") {
+        return res.status(502).json({
+            success: false,
+            message: "Payment gateway returned an invalid response. Please try again."
+        })
+    }
+
+    return res.status(500).json({
+        success: false,
+        message: fallbackMessage,
+        error: error?.message,
+    })
 }
 
 const findCouponByCode = (code) => {
@@ -105,7 +205,7 @@ const paymentController = async (req, res) => {
                 })
             }
 
-            if (Number(product.stock) < quantity) {
+            if (getAvailableStock(product) < quantity) {
                 return res.status(400).json({
                     success: false,
                     message: `Insufficient stock for ${product.title}`
@@ -177,22 +277,10 @@ const paymentController = async (req, res) => {
             cus_phone
         })
 
-        const response = await fetchWithTimeout("https://sandbox.aamarpay.com/jsonpost.php", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify(payload),
-        })
+        const data = await requestAamarPay(payload)
+        const paymentUrl = typeof data?.payment_url === "string" ? data.payment_url.trim() : ""
 
-        if (!response.ok) {
-            const errorText = await response.text()
-            throw new Error(`aamarPay HTTP ${response.status}: ${errorText}`)
-        }
-
-        const data = await response.json()
-
-        if (data.result !== "true" && !data.payment_url) {
+        if (String(data?.result) !== "true" || !paymentUrl) {
             return res.status(400).json({
                 success: false,
                 message: "Payment initiation rejected by gateway",
@@ -239,18 +327,19 @@ const paymentController = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            payment_url: data.payment_url,
+            payment_url: paymentUrl,
             order: saveOrder,
             data,
         })
     } catch (error) {
-        console.error("[ERROR] aamarPay payment initiation failed:", error.message)
+        console.error(
+            "[ERROR] Payment initiation failed:",
+            error?.name,
+            error?.message,
+            error?.stack
+        )
 
-        return res.status(500).json({
-            success: false,
-            message: "Internal server error while initiating payment",
-            error: error.message,
-        })
+        return handlePaymentGatewayError(res, error, "Internal server error while initiating payment")
     }
 }
 
@@ -305,19 +394,26 @@ const paymentVerifyController = async (req, res) => {
             })
         }
 
-        let store_id = process.env.AAMARPAY_STORE_ID || "aamarpaytest"
-        let signature_key = process.env.AAMARPAY_SIGNATURE_KEY || "dbb74894e82415a2f7ff0ec3a97e4183"
+        const { storeId, signatureKey } = requirePaymentConfig()
+        const verifyUrl = new URL(validateGatewayUrl(AAMARPAY_VERIFY_URL))
+        verifyUrl.searchParams.set("request_id", tran_id)
+        verifyUrl.searchParams.set("store_id", storeId)
+        verifyUrl.searchParams.set("signature_key", signatureKey)
+        verifyUrl.searchParams.set("type", "json")
 
         // check transaction status
-        const response = await axios.get(
-            `https://sandbox.aamarpay.com/api/v1/trxcheck/request.php?request_id=${tran_id}&store_id=${store_id}&signature_key=${signature_key}&type=json`,
-            {
-                timeout: AAMARPAY_TIMEOUT_MS,
-                headers: {
-                    "Content-Type": "application/json",
-                },
-            }
-        )
+        const response = await axios.get(verifyUrl.toString(), {
+            timeout: AAMARPAY_TIMEOUT_MS,
+            headers: {
+                "Content-Type": "application/json",
+            },
+        })
+
+        if (!response.data || typeof response.data !== "object") {
+            const invalidError = new Error("Payment gateway returned an invalid verification response")
+            invalidError.code = "GATEWAY_INVALID_RESPONSE"
+            throw invalidError
+        }
 
         const payStatus = response.data.pay_status
 
@@ -370,9 +466,37 @@ const paymentVerifyController = async (req, res) => {
             message: `Unhandled payment status: ${payStatus}`
         })
     } catch (error) {
+        console.error(
+            "[ERROR] Payment verification failed:",
+            error?.name,
+            error?.message,
+            error?.stack
+        )
+
+        if (error?.code === "PAYMENT_CONFIG_ERROR") {
+            return res.status(500).json({
+                success: false,
+                message: error.message
+            })
+        }
+
+        if (error?.code === "ECONNABORTED" || error?.code === "ERR_CANCELED" || error?.name === "CanceledError") {
+            return res.status(504).json({
+                success: false,
+                message: "Payment gateway timed out. Please try again."
+            })
+        }
+
+        if (error?.code === "GATEWAY_INVALID_RESPONSE") {
+            return res.status(502).json({
+                success: false,
+                message: "Payment gateway returned an invalid response. Please try again."
+            })
+        }
+
         return res.status(500).json({
             success: false,
-            message: `server error: ${error.message}`
+            message: "Internal server error while verifying payment"
         })
     }
 }
@@ -517,7 +641,14 @@ const reOrderController = async (req, res) => {
 const retryPaymentController = async (req, res) => {
     try {
         const { orderId } = req.params
-        const owner = req.user._id
+        const owner = req.user ? req.user._id : null
+
+        if (!owner) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
 
         if (!orderId) {
             return res.status(400).json({
@@ -586,7 +717,7 @@ const retryPaymentController = async (req, res) => {
                 })
             }
 
-            if (Number(product.stock) < line.quantity) {
+            if (getAvailableStock(product) < line.quantity) {
                 return res.status(400).json({
                     success: false,
                     message: `Insufficient stock for ${product.title}`
@@ -633,22 +764,10 @@ const retryPaymentController = async (req, res) => {
             cus_phone: cus_phone || customerFields.phone
         })
 
-        const response = await fetchWithTimeout("https://sandbox.aamarpay.com/jsonpost.php", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify(payload),
-        })
+        const data = await requestAamarPay(payload)
+        const paymentUrl = typeof data?.payment_url === "string" ? data.payment_url.trim() : ""
 
-        if (!response.ok) {
-            const errorText = await response.text()
-            throw new Error(`aamarPay HTTP ${response.status}: ${errorText}`)
-        }
-
-        const data = await response.json()
-
-        if (data.result !== "true" && !data.payment_url) {
+        if (String(data?.result) !== "true" || !paymentUrl) {
             return res.status(400).json({
                 success: false,
                 message: "Payment initiation rejected by gateway",
@@ -669,18 +788,19 @@ const retryPaymentController = async (req, res) => {
         return res.status(200).json({
             success: true,
             message: "Payment retry initiated successfully",
-            payment_url: data.payment_url,
+            payment_url: paymentUrl,
             order,
             data,
         })
     } catch (error) {
-        console.error("[ERROR] aamarPay retry failed:", error.message)
+        console.error(
+            "[ERROR] Payment retry failed:",
+            error?.name,
+            error?.message,
+            error?.stack
+        )
 
-        return res.status(500).json({
-            success: false,
-            message: "Internal server error while retrying payment",
-            error: error.message,
-        })
+        return handlePaymentGatewayError(res, error, "Internal server error while retrying payment")
     }
 }
 
