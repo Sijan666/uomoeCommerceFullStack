@@ -1,3 +1,4 @@
+const mongoose = require('mongoose')
 const Wishlist = require('../models/wishlistSchema')
 const Product = require('../models/productSchema')
 
@@ -22,25 +23,44 @@ const addToWishlistController = async (req, res) => {
             })
         }
 
-        const existingProduct = await Product.findOne({ _id: productId })
+        if (!mongoose.isValidObjectId(productId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product id"
+            })
+        }
+
+        // Run product existence check and wishlist upsert concurrently.
+        const [existingProduct, wishlist] = await Promise.all([
+            Product.findById(productId).select("_id").lean(),
+            Wishlist.findOneAndUpdate(
+                { user: userId },
+                { $addToSet: { products: productId } },
+                { new: true, upsert: true, setDefaultsOnInsert: true }
+            )
+                .populate('products')
+                .lean()
+        ])
 
         if (!existingProduct) {
+            // Clean up the optimistic upsert so missing products are never saved.
+            await Wishlist.updateOne(
+                { user: userId },
+                { $pull: { products: productId } }
+            )
             return res.status(404).json({
                 success: false,
                 message: "Product not found"
             })
         }
 
-        const wishlist = await Wishlist.findOneAndUpdate(
-            { user: userId },
-            { $addToSet: { products: productId } },
-            { new: true, upsert: true, setDefaultsOnInsert: true }
-        ).populate('products')
+        const products = Array.isArray(wishlist?.products) ? wishlist.products : []
 
         return res.status(200).json({
             success: true,
             message: "Product added to wishlist successfully",
-            data: wishlist.products
+            count: products.length,
+            data: products
         })
     } catch (error) {
         return res.status(500).json({
@@ -72,11 +92,20 @@ const removeFromWishlistController = async (req, res) => {
             })
         }
 
+        if (!mongoose.isValidObjectId(productId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product id"
+            })
+        }
+
         const wishlist = await Wishlist.findOneAndUpdate(
             { user: userId },
             { $pull: { products: productId } },
             { new: true }
-        ).populate('products')
+        )
+            .populate('products')
+            .lean()
 
         if (!wishlist) {
             return res.status(404).json({
@@ -85,10 +114,13 @@ const removeFromWishlistController = async (req, res) => {
             })
         }
 
+        const products = Array.isArray(wishlist.products) ? wishlist.products : []
+
         return res.status(200).json({
             success: true,
             message: "Product removed from wishlist successfully",
-            data: wishlist.products
+            count: products.length,
+            data: products
         })
     } catch (error) {
         return res.status(500).json({
@@ -111,9 +143,11 @@ const getWishlistController = async (req, res) => {
         }
         const userId = req.user._id
 
-        const wishlist = await Wishlist.findOne({ user: userId }).populate('products')
+        const wishlist = await Wishlist.findOne({ user: userId })
+            .populate('products')
+            .lean()
 
-        if (!wishlist || wishlist.products.length === 0) {
+        if (!wishlist || !wishlist.products || wishlist.products.length === 0) {
             return res.status(200).json({
                 success: true,
                 message: "Wishlist fetched successfully",
