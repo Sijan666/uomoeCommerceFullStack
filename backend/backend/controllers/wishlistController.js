@@ -5,7 +5,15 @@ const Product = require('../models/productSchema')
 const addToWishlistController = async (req, res) => {
     try {
         const { productId } = req.body
-        const user = req.user._id
+
+        // Require userId from JWT; return 401 if missing
+        if (!req.user || !req.user._id) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
+        const userId = req.user._id
 
         if (!productId) {
             return res.status(400).json({
@@ -24,7 +32,7 @@ const addToWishlistController = async (req, res) => {
         }
 
         const wishlist = await Wishlist.findOneAndUpdate(
-            { user },
+            { user: userId },
             { $addToSet: { products: productId } },
             { new: true, upsert: true, setDefaultsOnInsert: true }
         ).populate('products')
@@ -47,7 +55,15 @@ const addToWishlistController = async (req, res) => {
 const removeFromWishlistController = async (req, res) => {
     try {
         const { productId } = req.params
-        const user = req.user._id
+
+        // Require userId from JWT; return 401 if missing
+        if (!req.user || !req.user._id) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
+        const userId = req.user._id
 
         if (!productId) {
             return res.status(400).json({
@@ -57,7 +73,7 @@ const removeFromWishlistController = async (req, res) => {
         }
 
         const wishlist = await Wishlist.findOneAndUpdate(
-            { user },
+            { user: userId },
             { $pull: { products: productId } },
             { new: true }
         ).populate('products')
@@ -86,9 +102,16 @@ const removeFromWishlistController = async (req, res) => {
 // get wishlist
 const getWishlistController = async (req, res) => {
     try {
-        const user = req.user._id
+        // Require userId from JWT; return 401 if missing
+        if (!req.user || !req.user._id) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
+        const userId = req.user._id
 
-        const wishlist = await Wishlist.findOne({ user }).populate('products')
+        const wishlist = await Wishlist.findOne({ user: userId }).populate('products')
 
         if (!wishlist || wishlist.products.length === 0) {
             return res.status(200).json({
