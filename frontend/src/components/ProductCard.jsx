@@ -77,7 +77,9 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
 
   const handleWishlist = async () => {
     try {
-      await shop.toggleWishlist(item.id);
+      const productId = item?.id || item?.productId || item?._id;
+      if (!productId) return;
+      await shop.toggleWishlist(productId);
     } catch {
       // Authentication redirect and API errors are handled by the context.
     }
