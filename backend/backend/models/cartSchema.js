@@ -16,4 +16,6 @@ const cartSchema = new Schema({
     }
 })
 
+cartSchema.index({ owner: 1, productId: 1 })
+
 module.exports = mongoose.model("Cart", cartSchema);
