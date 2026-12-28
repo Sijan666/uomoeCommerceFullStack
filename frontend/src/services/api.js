@@ -96,6 +96,7 @@ export const apiRequest = async (path, options = {}) => {
     auth = true,
     signal,
     responseType = "json",
+    timeout = 20000,
   } = options;
 
   const token = getToken();
@@ -117,12 +118,52 @@ export const apiRequest = async (path, options = {}) => {
   const requestBody =
     body === undefined || body === null || isFormData ? body : JSON.stringify(body);
 
-  const response = await fetch(url, {
-    method,
-    headers: requestHeaders,
-    body: requestBody,
-    signal,
-  });
+  const controller = new AbortController();
+  let timeoutId;
+  let handleExternalAbort;
+  let timedOut = false;
+
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort();
+    } else {
+      handleExternalAbort = () => controller.abort();
+      signal.addEventListener("abort", handleExternalAbort);
+    }
+  }
+
+  if (Number(timeout) > 0) {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, Number(timeout));
+  }
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method,
+      headers: requestHeaders,
+      body: requestBody,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      throw new ApiError(
+        timedOut
+          ? "The request timed out. Please check your connection and try again."
+          : "The request was cancelled.",
+        0,
+        null,
+      );
+    }
+    throw error;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+    if (signal && handleExternalAbort) {
+      signal.removeEventListener("abort", handleExternalAbort);
+    }
+  }
 
   const data =
     responseType === "blob" && response.ok
