@@ -1,8 +1,3 @@
-# Environment secrets
-.env
-.env.*
-!.env.example
-
 # Excludes the heavy folders where npm/yarn install your packages
 node_modules/
 /jspm_packages/
