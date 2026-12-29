@@ -6,7 +6,8 @@ dotenv.config();
 
 const MONGODB_USERNAME = process.env.MONGODB_USERNAME;
 const MONGODB_PASSWORD = process.env.MONGODB_PASSWORD;
-const MONGODB_DBNAME = process.env.MONGODB_DB_NAME || process.env.MONGODB_DB_NAME || "uomo_ecommerce";
+const configuredDbName = (process.env.MONGODB_DBNAME || process.env.MONGODB_DB_NAME || "uomo_ecommerce").trim();
+const MONGODB_DBNAME = configuredDbName === "uomo_ecommerce" ? configuredDbName : "uomo_ecommerce";
 
 if (!MONGODB_USERNAME || !MONGODB_PASSWORD) {
   console.error("MONGODB_USERNAME or MONGODB_PASSWORD not set in environment");
