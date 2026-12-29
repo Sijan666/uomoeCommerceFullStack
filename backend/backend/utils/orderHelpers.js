@@ -1,11 +1,52 @@
 const mongoose = require('mongoose')
+const Order = require('../models/orderSchema')
 const Product = require('../models/productSchema')
 const Coupon = require('../models/couponSchema')
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+const normalizeOrderStatus = (status) => String(status || "").trim().toLowerCase()
+
+const buildStatusFilter = (statuses) => {
+    const list = Array.isArray(statuses) ? statuses : [statuses]
+    const patterns = [...new Set(
+        list
+            .map((status) => String(status || "").trim())
+            .filter(Boolean)
+            .map((status) => escapeRegex(status))
+    )]
+
+    if (patterns.length === 0) {
+        return { $in: [] }
+    }
+
+    return {
+        $in: patterns.map((pattern) => new RegExp(`^${pattern}$`, "i"))
+    }
+}
+
+const transitionOrderStatus = async (orderId, fromStatuses, toStatus, extraSet = {}) => {
+    if (!orderId || !mongoose.isValidObjectId(orderId)) return null
+
+    return Order.findOneAndUpdate(
+        {
+            _id: orderId,
+            status: buildStatusFilter(fromStatuses)
+        },
+        {
+            $set: {
+                status: normalizeOrderStatus(toStatus),
+                ...extraSet
+            }
+        },
+        { new: true }
+    )
+}
+
 const findCouponByCode = (code) => {
-    const normalizedCode = String(code || "").trim()
+    const normalizedCode = String(code || "").trim().toUpperCase()
+    if (!normalizedCode) return Promise.resolve(null)
+
     return Coupon.findOne({
         code: new RegExp(`^${escapeRegex(normalizedCode)}$`, "i")
     }).lean()
@@ -41,36 +82,40 @@ const decrementStockForOrder = async (order) => {
 
     if (lines.length === 0) return
 
-    const results = await Promise.all(
-        lines.map(async (line) => {
-            const result = await Product.updateOne(
-                { _id: line.productId, stock: { $gte: line.quantity } },
-                { $inc: { stock: -line.quantity } }
-            )
+    const modifiedLines = []
 
-            return {
-                ...line,
-                modified: result.modifiedCount > 0
+    try {
+        for (const line of lines) {
+            const updatedProduct = await Product.findOneAndUpdate(
+                {
+                    _id: line.productId,
+                    stock: { $gte: line.quantity }
+                },
+                {
+                    $inc: { stock: -line.quantity }
+                },
+                { new: true }
+            ).lean()
+
+            if (!updatedProduct) {
+                const error = new Error(`Insufficient stock for product ${line.productId}`)
+                error.code = "INSUFFICIENT_STOCK"
+                throw error
             }
-        })
-    )
 
-    const failed = results.find((line) => !line.modified)
-
-    if (failed) {
-        await Promise.all(
-            results
-                .filter((line) => line.modified)
-                .map((line) =>
-                    Product.updateOne(
-                        { _id: line.productId },
-                        { $inc: { stock: line.quantity } }
-                    )
-                )
-        )
-
-        const error = new Error(`Insufficient stock for product ${failed.productId}`)
-        error.code = "INSUFFICIENT_STOCK"
+            modifiedLines.push(line)
+        }
+    } catch (error) {
+        if (modifiedLines.length > 0) {
+            await Product.bulkWrite(
+                modifiedLines.map((line) => ({
+                    updateOne: {
+                        filter: { _id: line.productId },
+                        update: { $inc: { stock: line.quantity } }
+                    }
+                }))
+            )
+        }
         throw error
     }
 }
@@ -90,48 +135,223 @@ const restoreStockForOrder = async (order) => {
     )
 }
 
-const applyOrderStockAndCoupon = async (order) => {
-    if (!order.stockAdjusted) {
-        await decrementStockForOrder(order)
-        order.stockAdjusted = true
+const reserveOrderStock = async (order) => {
+    if (!order || !order._id) {
+        const error = new Error("Order is required to reserve stock")
+        error.code = "ORDER_REQUIRED"
+        throw error
     }
 
-    if (order.coupon && !order.couponRedeemed) {
-        const coupon = await findCouponByCode(order.coupon)
+    const claimedOrder = await Order.findOneAndUpdate(
+        {
+            _id: order._id,
+            stockAdjusted: { $ne: true }
+        },
+        {
+            $set: { stockAdjusted: true }
+        },
+        { new: true }
+    )
 
-        if (coupon) {
-            await Coupon.updateOne(
-                { _id: coupon._id },
-                { $addToSet: { redeemCustomers: order.owner } }
-            )
-            order.couponRedeemed = true
+    if (!claimedOrder) {
+        order.stockAdjusted = true
+        return false
+    }
+
+    try {
+        await decrementStockForOrder(order)
+        order.stockAdjusted = true
+        return true
+    } catch (error) {
+        await Order.updateOne(
+            { _id: order._id, stockAdjusted: true },
+            { $set: { stockAdjusted: false } }
+        )
+        order.stockAdjusted = false
+        throw error
+    }
+}
+
+const releaseOrderStock = async (order) => {
+    if (!order || !order._id) return false
+
+    const releasedOrder = await Order.findOneAndUpdate(
+        {
+            _id: order._id,
+            stockAdjusted: true
+        },
+        {
+            $set: { stockAdjusted: false }
+        },
+        { new: true }
+    )
+
+    if (!releasedOrder) {
+        order.stockAdjusted = false
+        return false
+    }
+
+    await restoreStockForOrder(releasedOrder)
+    order.stockAdjusted = false
+    return true
+}
+
+const reserveCouponForOrder = async (order) => {
+    if (!order || !order._id) return false
+    if (!order.coupon) {
+        order.couponRedeemed = false
+        return false
+    }
+
+    const claimedOrder = await Order.findOneAndUpdate(
+        {
+            _id: order._id,
+            couponRedeemed: { $ne: true }
+        },
+        {
+            $set: { couponRedeemed: true }
+        },
+        { new: true }
+    )
+
+    if (!claimedOrder) {
+        order.couponRedeemed = true
+        return false
+    }
+
+    const failReservation = async (message) => {
+        await Order.updateOne(
+            { _id: order._id, couponRedeemed: true },
+            { $set: { couponRedeemed: false } }
+        )
+        order.couponRedeemed = false
+        const error = new Error(message)
+        error.code = "COUPON_UNAVAILABLE"
+        throw error
+    }
+
+    const coupon = await findCouponByCode(order.coupon)
+
+    if (!coupon) {
+        return failReservation("Coupon is no longer valid")
+    }
+
+    const now = new Date()
+    const expiryExpression = (fieldName) => ({
+        $or: [
+            { $eq: [{ $ifNull: [`$${fieldName}`, null] }, null] },
+            { $gt: [`$${fieldName}`, now] }
+        ]
+    })
+    const usageAvailableExpression = {
+        $or: [
+            { $eq: [{ $ifNull: ["$usageLimit", null] }, null] },
+            { $lt: [{ $ifNull: ["$usageCount", 0] }, "$usageLimit"] }
+        ]
+    }
+
+    const updatedCoupon = await Coupon.findOneAndUpdate(
+        {
+            _id: coupon._id,
+            status: /^active$/i,
+            redeemCustomers: { $ne: order.owner },
+            $expr: {
+                $and: [
+                    expiryExpression("expiryDate"),
+                    expiryExpression("expiresAt"),
+                    usageAvailableExpression
+                ]
+            }
+        },
+        {
+            $addToSet: { redeemCustomers: order.owner },
+            $inc: { usageCount: 1 }
+        },
+        { new: true }
+    )
+
+    if (!updatedCoupon) {
+        return failReservation("Coupon is no longer valid or has reached its usage limit")
+    }
+
+    order.couponRedeemed = true
+    return true
+}
+
+const releaseOrderCoupon = async (order) => {
+    if (!order || !order._id) return false
+    if (!order.coupon) {
+        order.couponRedeemed = false
+        return false
+    }
+
+    const releasedOrder = await Order.findOneAndUpdate(
+        {
+            _id: order._id,
+            couponRedeemed: true
+        },
+        {
+            $set: { couponRedeemed: false }
+        },
+        { new: true }
+    )
+
+    if (!releasedOrder) {
+        order.couponRedeemed = false
+        return false
+    }
+
+    const coupon = await findCouponByCode(releasedOrder.coupon || order.coupon)
+
+    if (coupon) {
+        await Coupon.updateOne(
+            { _id: coupon._id },
+            { $pull: { redeemCustomers: releasedOrder.owner } }
+        )
+        await Coupon.updateOne(
+            { _id: coupon._id, usageCount: { $gt: 0 } },
+            { $inc: { usageCount: -1 } }
+        )
+    }
+
+    order.couponRedeemed = false
+    return true
+}
+
+const applyOrderStockAndCoupon = async (order) => {
+    const stockAcquired = await reserveOrderStock(order)
+
+    if (order.coupon && !order.couponRedeemed) {
+        try {
+            await reserveCouponForOrder(order)
+        } catch (error) {
+            if (stockAcquired) {
+                await releaseOrderStock(order)
+            }
+            throw error
         }
     }
 }
 
 const releaseOrderStockAndCoupon = async (order) => {
-    if (order.stockAdjusted) {
-        await restoreStockForOrder(order)
-        order.stockAdjusted = false
-    }
-
-    if (order.couponRedeemed && order.coupon) {
-        const coupon = await findCouponByCode(order.coupon)
-        if (coupon) {
-            await Coupon.updateOne(
-                { _id: coupon._id },
-                { $pull: { redeemCustomers: order.owner } }
-            )
-        }
-        order.couponRedeemed = false
-    }
+    await releaseOrderStock(order)
+    await releaseOrderCoupon(order)
 }
 
 module.exports = {
+    normalizeOrderStatus,
+    buildStatusFilter,
+    transitionOrderStatus,
+    findCouponByCode,
     getOrderProductId,
     getOrderLineQuantity,
+    getOrderLines,
     decrementStockForOrder,
     restoreStockForOrder,
+    reserveOrderStock,
+    releaseOrderStock,
+    reserveCouponForOrder,
+    releaseOrderCoupon,
     applyOrderStockAndCoupon,
     releaseOrderStockAndCoupon
 }

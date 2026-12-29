@@ -1,30 +1,49 @@
 const mongoose = require('mongoose')
 const Order = require('../models/orderSchema')
 const User = require('../models/userSchema')
-const { applyOrderStockAndCoupon, releaseOrderStockAndCoupon } = require('../utils/orderHelpers')
+const {
+    applyOrderStockAndCoupon,
+    releaseOrderStockAndCoupon,
+    normalizeOrderStatus,
+    transitionOrderStatus
+} = require('../utils/orderHelpers')
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination')
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const ALLOWED_ORDER_STATUSES = [
-    "Pending",
-    "Processing",
-    "Shipped",
-    "Delivered",
-    "Cancelled",
+    "pending",
     "paid",
+    "processing",
+    "shipped",
+    "delivered",
+    "cancelled",
     "failed",
-    "pending"
+    "refund_required",
+    "payment_review"
 ]
+
+const CANCELLABLE_ORDER_STATUSES = ["pending", "failed", "paid", "processing"]
 
 // user: list own orders
 const getUserOrders = async (req, res) => {
     try {
-        const orders = await Order.find({ owner: req.user._id }).sort({ createdAt: -1 })
+        const { page, limit, skip } = parsePagination(req.query)
+        const filter = { owner: req.user._id }
+        const [orders, total] = await Promise.all([
+            Order.find(filter)
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            Order.countDocuments(filter)
+        ])
 
         return res.status(200).json({
             success: true,
             message: "Orders fetched successfully",
             count: orders.length,
+            ...buildPaginationMeta(total, page, limit),
             data: orders
         })
     } catch (error) {
@@ -92,23 +111,24 @@ const cancelUserOrder = async (req, res) => {
             })
         }
 
-        const currentStatus = String(order.status).toLowerCase()
+        const updatedOrder = await transitionOrderStatus(order._id, CANCELLABLE_ORDER_STATUSES, "cancelled")
 
-        if (["cancelled", "delivered", "shipped"].includes(currentStatus)) {
+        if (!updatedOrder) {
+            const latestOrder = await Order.findById(order._id)
             return res.status(400).json({
                 success: false,
-                message: `Order cannot be cancelled when status is ${order.status}`
+                message: `Order cannot be cancelled when status is ${latestOrder ? latestOrder.status : order.status}`
             })
         }
 
-        await releaseOrderStockAndCoupon(order)
-        order.status = "Cancelled"
-        await order.save()
+        await releaseOrderStockAndCoupon(updatedOrder)
+        updatedOrder.stockAdjusted = false
+        updatedOrder.couponRedeemed = false
 
         return res.status(200).json({
             success: true,
             message: "Order cancelled successfully",
-            data: order
+            data: updatedOrder
         })
     } catch (error) {
         return res.status(500).json({
@@ -123,9 +143,7 @@ const cancelUserOrder = async (req, res) => {
 const getAllOrders = async (req, res) => {
     try {
         const { status, search } = req.query
-        const page = Math.max(1, parseInt(req.query.page, 10) || 1)
-        const requestedLimit = parseInt(req.query.limit, 10)
-        const limit = Number.isFinite(requestedLimit) && requestedLimit > 0 ? requestedLimit : 0
+        const { page, limit, skip } = parsePagination(req.query)
 
         const filter = {}
 
@@ -142,7 +160,7 @@ const getAllOrders = async (req, res) => {
                     { fullName: regex },
                     { email: regex }
                 ]
-            }).select("_id")
+            }).select("_id").lean()
 
             filter.$or = [
                 { tran_id: regex },
@@ -153,23 +171,20 @@ const getAllOrders = async (req, res) => {
             ]
         }
 
-        const total = await Order.countDocuments(filter)
-        let query = Order.find(filter).sort({ createdAt: -1 })
-
-        if (limit > 0) {
-            query = query.skip((page - 1) * limit).limit(limit)
-        }
-
-        const orders = await query
+        const [total, orders] = await Promise.all([
+            Order.countDocuments(filter),
+            Order.find(filter)
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
 
         return res.status(200).json({
             success: true,
             message: "All orders fetched successfully",
             count: orders.length,
-            total,
-            page,
-            limit: limit > 0 ? limit : total,
-            totalPages: limit > 0 ? Math.ceil(total / limit) : total > 0 ? 1 : 0,
+            ...buildPaginationMeta(total, page, limit),
             data: orders
         })
     } catch (error) {
@@ -194,7 +209,9 @@ const updateOrderStatus = async (req, res) => {
             })
         }
 
-        if (!status || !ALLOWED_ORDER_STATUSES.includes(status)) {
+        const normalizedStatus = normalizeOrderStatus(status)
+
+        if (!normalizedStatus || !ALLOWED_ORDER_STATUSES.includes(normalizedStatus)) {
             return res.status(400).json({
                 success: false,
                 message: `Invalid order status. Allowed: ${ALLOWED_ORDER_STATUSES.join(", ")}`
@@ -210,13 +227,10 @@ const updateOrderStatus = async (req, res) => {
             })
         }
 
-        const normalizedStatus = String(status).toLowerCase()
-        const shouldRelease = ["cancelled", "failed"].includes(normalizedStatus)
+        const shouldRelease = ["cancelled", "failed", "refund_required"].includes(normalizedStatus)
         const shouldApply = ["paid", "processing", "shipped", "delivered"].includes(normalizedStatus)
 
-        if (shouldRelease) {
-            await releaseOrderStockAndCoupon(order)
-        } else if (shouldApply) {
+        if (shouldApply) {
             try {
                 await applyOrderStockAndCoupon(order)
             } catch (error) {
@@ -226,17 +240,35 @@ const updateOrderStatus = async (req, res) => {
                         message: error.message
                     })
                 }
+                if (error.code === "COUPON_UNAVAILABLE") {
+                    return res.status(400).json({
+                        success: false,
+                        message: error.message
+                    })
+                }
                 throw error
             }
         }
 
-        order.status = status
-        await order.save()
+        const updatedOrder = await transitionOrderStatus(order._id, [order.status], normalizedStatus)
+
+        if (!updatedOrder) {
+            return res.status(409).json({
+                success: false,
+                message: "Order status changed concurrently. Please refresh and try again."
+            })
+        }
+
+        if (shouldRelease) {
+            await releaseOrderStockAndCoupon(updatedOrder)
+            updatedOrder.stockAdjusted = false
+            updatedOrder.couponRedeemed = false
+        }
 
         return res.status(200).json({
             success: true,
             message: "Order status updated successfully",
-            data: order
+            data: updatedOrder
         })
     } catch (error) {
         return res.status(500).json({

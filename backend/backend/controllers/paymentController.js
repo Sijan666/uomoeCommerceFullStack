@@ -1,23 +1,47 @@
+const crypto = require('crypto')
 const axios = require('axios')
 const mongoose = require('mongoose')
-let Cart = require('../models/cartSchema')
-let Coupon = require('../models/couponSchema')
-let Order = require('../models/orderSchema')
-let Product = require('../models/productSchema')
-let makePaymentPayload = require('../utils/paymentPayload')
-const { requirePaymentConfig } = require('../utils/paymentPayload')
-const { getEffectivePrice, getCartSummary, roundMoney } = require('../utils/cartPricing')
+const Cart = require('../models/cartSchema')
+const Coupon = require('../models/couponSchema')
+const Order = require('../models/orderSchema')
+const Product = require('../models/productSchema')
+const StoreSettings = require('../models/storeSettingsSchema')
+const makePaymentPayload = require('../utils/paymentPayload')
 const {
+    requirePaymentConfig,
+    getAamarPayConfig,
+    computeOrderTotals,
+    PAYMENT_CURRENCY,
+    DEFAULT_FREE_SHIPPING_THRESHOLD,
+    DEFAULT_TAX_RATE,
+} = require('../utils/paymentPayload')
+const { getEffectivePrice, getCartSummary, roundMoney } = require('../utils/cartPricing')
+const { queueOrderConfirmationEmail } = require('../utils/emailSender')
+const {
+    calculateCouponDiscount,
+    isCouponExpired,
+    getCouponUsageLimit,
+    getCouponUsageCount,
+    isCouponUsageExhausted,
+} = require('../utils/couponPricing')
+const {
+    normalizeOrderStatus,
+    buildStatusFilter,
+    transitionOrderStatus,
+    findCouponByCode,
     getOrderProductId,
     getOrderLineQuantity,
+    reserveOrderStock,
+    releaseOrderStock,
+    reserveCouponForOrder,
+    releaseOrderCoupon,
     applyOrderStockAndCoupon,
-    releaseOrderStockAndCoupon
+    releaseOrderStockAndCoupon,
 } = require('../utils/orderHelpers')
 
-const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const AAMARPAY_TIMEOUT_MS = 15000
-const AAMARPAY_POST_URL = "https://sandbox.aamarpay.com/jsonpost.php"
-const AAMARPAY_VERIFY_URL = "https://sandbox.aamarpay.com/api/v1/trxcheck/request.php"
+const PAID_LIKE_STATUSES = ["paid", "processing", "shipped", "delivered"]
+const MERCHANDISE_REVIEW_STATUSES = ["refund_required", "payment_review"]
 
 const fetchWithTimeout = async (url, options = {}, timeoutMs = AAMARPAY_TIMEOUT_MS) => {
     const controller = new AbortController()
@@ -43,20 +67,6 @@ const fetchWithTimeout = async (url, options = {}, timeoutMs = AAMARPAY_TIMEOUT_
     }
 }
 
-const validateGatewayUrl = (rawUrl) => {
-    try {
-        const parsedUrl = new URL(rawUrl)
-        if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-            throw new Error("Unsupported protocol")
-        }
-        return parsedUrl.toString()
-    } catch (error) {
-        const urlError = new Error("Invalid AamarPay gateway URL configuration")
-        urlError.code = "PAYMENT_CONFIG_ERROR"
-        throw urlError
-    }
-}
-
 const parseGatewayJson = (rawText, status) => {
     const text = String(rawText || "").trim()
 
@@ -76,8 +86,8 @@ const parseGatewayJson = (rawText, status) => {
 }
 
 const requestAamarPay = async (payload) => {
-    const gatewayUrl = validateGatewayUrl(AAMARPAY_POST_URL)
-    const response = await fetchWithTimeout(gatewayUrl, {
+    const { paymentUrl } = getAamarPayConfig()
+    const response = await fetchWithTimeout(paymentUrl, {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
@@ -102,6 +112,16 @@ const getAvailableStock = (product) => {
     const stock = Number(product?.stock)
     return Number.isFinite(stock) ? stock : 0
 }
+
+const getStoreSettingsForPayment = async () => {
+    const settings = await StoreSettings.findOne().lean()
+    return settings || {
+        freeShippingThreshold: DEFAULT_FREE_SHIPPING_THRESHOLD,
+        taxRate: DEFAULT_TAX_RATE,
+    }
+}
+
+const makeTranId = () => `eco_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`
 
 const handlePaymentGatewayError = (res, error, fallbackMessage) => {
     if (error?.name === "AbortError" || error?.code === "GATEWAY_TIMEOUT") {
@@ -132,13 +152,6 @@ const handlePaymentGatewayError = (res, error, fallbackMessage) => {
     })
 }
 
-const findCouponByCode = (code) => {
-    const normalizedCode = String(code || "").trim().toUpperCase()
-    return Coupon.findOne({
-        code: new RegExp(`^${escapeRegex(normalizedCode)}$`, "i")
-    }).lean()
-}
-
 const getOrderCustomerFields = (body = {}, fallbackOrder = null) => {
     const address = body.shippingAddress && typeof body.shippingAddress === "object"
         ? body.shippingAddress
@@ -160,11 +173,85 @@ const getOrderCustomerFields = (body = {}, fallbackOrder = null) => {
     }
 }
 
+const validateCouponBeforeReservation = ({ coupon, owner, carts, subtotal, allowOwnerReserved = false }) => {
+    if (!coupon) {
+        return { ok: false, status: 404, message: "Invalid coupon code" }
+    }
+
+    if (String(coupon.status || "").toLowerCase() !== "active") {
+        return { ok: false, status: 400, message: "Coupon is inactive" }
+    }
+
+    if (isCouponExpired(coupon)) {
+        return { ok: false, status: 400, message: "Coupon has expired" }
+    }
+
+    const alreadyRedeemed = (coupon.redeemCustomers || []).some(
+        (customerId) => String(customerId) === String(owner)
+    )
+
+    if (allowOwnerReserved) {
+        const limit = getCouponUsageLimit(coupon)
+        if (limit !== null && getCouponUsageCount(coupon) > limit) {
+            return { ok: false, status: 400, message: "Coupon has reached its usage limit" }
+        }
+    } else {
+        if (alreadyRedeemed) {
+            return { ok: false, status: 400, message: "You have already used this coupon" }
+        }
+        if (isCouponUsageExhausted(coupon)) {
+            return { ok: false, status: 400, message: "Coupon has reached its usage limit" }
+        }
+    }
+
+    if (carts) {
+        return calculateCouponDiscount({ carts, coupon, subtotal }).then((couponResult) => {
+            if (couponResult.eligibleSubtotal <= 0 || couponResult.discount <= 0) {
+                return {
+                    ok: false,
+                    status: 400,
+                    message: "Coupon is not applicable to items in your cart"
+                }
+            }
+            if (couponResult.eligibleSubtotal < (Number(coupon.minimumAmount) || 0)) {
+                return {
+                    ok: false,
+                    status: 400,
+                    message: `Please add at least ${coupon.minimumAmount} taka to use this coupon.`
+                }
+            }
+            return { ok: true, discount: couponResult.discount, eligibleSubtotal: couponResult.eligibleSubtotal }
+        })
+    }
+
+    return { ok: true }
+}
+
+const getOrderProductsFromCart = (findCart) =>
+    findCart.map((item) => {
+        const product = item.productId
+        const mainImage = (product.images || []).find((image) => image.isMain) || (product.images || [])[0]
+
+        return {
+            productId: product._id,
+            title: product.title,
+            slug: product.slug,
+            image: mainImage?.url || "",
+            price: getEffectivePrice(product),
+            quantity: Number(item.quantity) || 1,
+            size: item.size || "",
+            color: item.color || "",
+            owner: product.owner
+        }
+    })
+
 // create payment
 const paymentController = async (req, res) => {
+    let createdOrder = null
+
     try {
         let { desc, cus_name, cus_email, cus_add1, cus_add2, cus_city, cus_state, cus_postcode, cus_phone, coupon, paymentMethod } = req.body
-        const owner = req.user ? req.user._id : null
+        const owner = req.user && req.user._id ? req.user._id : null
 
         if (!owner) {
             return res.status(401).json({
@@ -182,12 +269,13 @@ const paymentController = async (req, res) => {
 
         const normalizedCoupon = coupon ? String(coupon).trim().toUpperCase() : ""
 
-        const [findCart, appliedCoupon] = await Promise.all([
+        const [findCart, appliedCoupon, settings] = await Promise.all([
             Cart.find({ owner }).populate('productId').lean(),
             normalizedCoupon ? findCouponByCode(normalizedCoupon) : Promise.resolve(null),
+            getStoreSettingsForPayment(),
         ])
 
-        if (!findCart || findCart.length == 0) {
+        if (!findCart || findCart.length === 0) {
             return res.status(400).json({
                 success: false,
                 message: "Cart is empty"
@@ -215,94 +303,39 @@ const paymentController = async (req, res) => {
 
         const summary = getCartSummary(findCart)
         const subtotal = summary.subtotal
-        const shippingCost = roundMoney(Math.max(0, Number(req.body.shippingCost) || 0))
-        const tax = roundMoney(Math.max(0, Number(req.body.tax) || 0))
 
         let discount = 0
 
         if (normalizedCoupon) {
-            if (!appliedCoupon) {
-                return res.status(404).json({
-                    success: false,
-                    message: "Invalid coupon code"
-                })
-            }
-
-            if (appliedCoupon.status !== "active") {
-                return res.status(400).json({
-                    success: false,
-                    message: "Coupon is inactive"
-                })
-            }
-
-            const alreadyRedeemed = (appliedCoupon.redeemCustomers || []).some(
-                (customerId) => String(customerId) === String(owner)
-            )
-
-            if (alreadyRedeemed) {
-                return res.status(400).json({
-                    success: false,
-                    message: "You have already used this coupon"
-                })
-            }
-
-            if (subtotal < appliedCoupon.minimumAmount) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Please add at least ${appliedCoupon.minimumAmount} taka to use this coupon.`
-                })
-            }
-
-            discount = appliedCoupon.couponType === "percent"
-                ? (subtotal * appliedCoupon.couponAmount) / 100
-                : appliedCoupon.couponAmount
-
-            discount = roundMoney(Math.min(discount, subtotal))
-        }
-
-        const total = roundMoney(Math.max(0, subtotal - discount + shippingCost + tax))
-        const tran_id = `eco_${Date.now()}`
-
-        const payload = makePaymentPayload({
-            tran_id,
-            total,
-            desc,
-            cus_name,
-            cus_email,
-            cus_add1,
-            cus_add2,
-            cus_city,
-            cus_state,
-            cus_postcode,
-            cus_phone
-        })
-
-        const data = await requestAamarPay(payload)
-        const paymentUrl = typeof data?.payment_url === "string" ? data.payment_url.trim() : ""
-
-        if (String(data?.result) !== "true" || !paymentUrl) {
-            return res.status(400).json({
-                success: false,
-                message: "Payment initiation rejected by gateway",
-                details: data,
+            const couponCheck = await validateCouponBeforeReservation({
+                coupon: appliedCoupon,
+                owner,
+                carts: findCart,
+                subtotal,
             })
+
+            if (!couponCheck.ok) {
+                return res.status(couponCheck.status).json({
+                    success: false,
+                    message: couponCheck.message
+                })
+            }
+
+            discount = couponCheck.discount
         }
+
+        const deliveryMethod = req.body.deliveryMethod || req.body.shipping || ""
+        const totals = computeOrderTotals({
+            subtotal,
+            discount,
+            settings,
+            deliveryMethod,
+        })
+        const { shippingCost, tax, total } = totals
+        const tran_id = makeTranId()
 
         const customerFields = getOrderCustomerFields(req.body)
-        const orderProducts = findCart.map((item) => {
-            const product = item.productId
-            const mainImage = (product.images || []).find((image) => image.isMain) || (product.images || [])[0]
-
-            return {
-                productId: product._id,
-                title: product.title,
-                slug: product.slug,
-                image: mainImage?.url || "",
-                price: getEffectivePrice(product),
-                quantity: Number(item.quantity) || 1,
-                owner: product.owner
-            }
-        })
+        const orderProducts = getOrderProductsFromCart(findCart)
 
         const saveOrder = new Order({
             tran_id,
@@ -320,10 +353,81 @@ const paymentController = async (req, res) => {
             phone: customerFields.phone,
             shippingAddress: customerFields.shippingAddress,
             products: orderProducts,
-            status: "pending"
+            status: "pending",
+            stockAdjusted: false,
+            couponRedeemed: false,
+            retryInProgress: false,
         })
 
         await saveOrder.save()
+        createdOrder = saveOrder
+
+        try {
+            await reserveOrderStock(saveOrder)
+        } catch (stockError) {
+            await transitionOrderStatus(saveOrder._id, ["pending"], "failed")
+            createdOrder = null
+            if (stockError.code === "INSUFFICIENT_STOCK") {
+                return res.status(400).json({
+                    success: false,
+                    message: stockError.message || "Insufficient stock"
+                })
+            }
+            throw stockError
+        }
+
+        if (normalizedCoupon) {
+            try {
+                await reserveCouponForOrder(saveOrder)
+            } catch (couponError) {
+                await releaseOrderStockAndCoupon(saveOrder)
+                await transitionOrderStatus(saveOrder._id, ["pending"], "failed")
+                createdOrder = null
+                return res.status(400).json({
+                    success: false,
+                    message: couponError.message || "Coupon could not be applied"
+                })
+            }
+        }
+
+        const payload = makePaymentPayload({
+            tran_id,
+            total,
+            desc,
+            cus_name,
+            cus_email,
+            cus_add1,
+            cus_add2,
+            cus_city,
+            cus_state,
+            cus_postcode,
+            cus_phone
+        })
+
+        let data
+        try {
+            data = await requestAamarPay(payload)
+        } catch (gatewayError) {
+            await releaseOrderStockAndCoupon(saveOrder)
+            await transitionOrderStatus(saveOrder._id, ["pending"], "failed")
+            createdOrder = null
+            throw gatewayError
+        }
+
+        const paymentUrl = typeof data?.payment_url === "string" ? data.payment_url.trim() : ""
+
+        if (String(data?.result) !== "true" || !paymentUrl) {
+            await releaseOrderStockAndCoupon(saveOrder)
+            await transitionOrderStatus(saveOrder._id, ["pending"], "failed")
+            createdOrder = null
+            return res.status(400).json({
+                success: false,
+                message: "Payment initiation rejected by gateway",
+                details: data,
+            })
+        }
+
+        createdOrder = null
 
         return res.status(200).json({
             success: true,
@@ -332,11 +436,19 @@ const paymentController = async (req, res) => {
             data,
         })
     } catch (error) {
+        if (createdOrder) {
+            try {
+                await releaseOrderStockAndCoupon(createdOrder)
+                await transitionOrderStatus(createdOrder._id, ["pending"], "failed")
+            } catch (rollbackError) {
+                console.error('[ERROR] Payment initiation rollback failed:', rollbackError?.message || rollbackError)
+            }
+        }
+
         console.error(
             "[ERROR] Payment initiation failed:",
             error?.name,
-            error?.message,
-            error?.stack
+            error?.message
         )
 
         return handlePaymentGatewayError(res, error, "Internal server error while initiating payment")
@@ -345,9 +457,13 @@ const paymentController = async (req, res) => {
 
 // verify payment
 const paymentVerifyController = async (req, res) => {
+    let lockedOrderId = null
+    let previousStatus = null
+    let finalized = false
+
     try {
         let { tran_id } = req.params
-        const owner = req.user ? req.user._id : null
+        const owner = req.user && req.user._id ? req.user._id : null
 
         if (!owner) {
             return res.status(401).json({
@@ -386,7 +502,9 @@ const paymentVerifyController = async (req, res) => {
             })
         }
 
-        if (String(existingOrder.status).toLowerCase() === "paid") {
+        const currentStatus = normalizeOrderStatus(existingOrder.status)
+
+        if (PAID_LIKE_STATUSES.includes(currentStatus)) {
             return res.status(200).json({
                 success: true,
                 message: "Payment Paid",
@@ -394,15 +512,59 @@ const paymentVerifyController = async (req, res) => {
             })
         }
 
-        const { storeId, signatureKey } = requirePaymentConfig()
-        const verifyUrl = new URL(validateGatewayUrl(AAMARPAY_VERIFY_URL))
-        verifyUrl.searchParams.set("request_id", tran_id)
-        verifyUrl.searchParams.set("store_id", storeId)
-        verifyUrl.searchParams.set("signature_key", signatureKey)
-        verifyUrl.searchParams.set("type", "json")
+        if (MERCHANDISE_REVIEW_STATUSES.includes(currentStatus)) {
+            return res.status(409).json({
+                success: false,
+                message: "This order requires manual payment review before it can proceed",
+                order: existingOrder
+            })
+        }
 
-        // check transaction status
-        const response = await axios.get(verifyUrl.toString(), {
+        if (currentStatus === "verifying") {
+            return res.status(409).json({
+                success: false,
+                message: "Payment verification is already in progress"
+            })
+        }
+
+        const claimedOrder = await transitionOrderStatus(
+            existingOrder._id,
+            ["pending", "failed", "cancelled"],
+            "verifying"
+        )
+
+        if (!claimedOrder) {
+            const latestOrder = await Order.findById(existingOrder._id)
+            const latestStatus = normalizeOrderStatus(latestOrder?.status)
+
+            if (latestOrder && PAID_LIKE_STATUSES.includes(latestStatus)) {
+                return res.status(200).json({
+                    success: true,
+                    message: "Payment Paid",
+                    order: latestOrder
+                })
+            }
+
+            return res.status(409).json({
+                success: false,
+                message: "Payment verification state changed. Please refresh your order.",
+                order: latestOrder || existingOrder
+            })
+        }
+
+        lockedOrderId = claimedOrder._id
+        previousStatus = currentStatus
+        const order = claimedOrder
+
+        const { storeId, signatureKey } = requirePaymentConfig()
+        const { verifyUrl } = getAamarPayConfig()
+        const gatewayVerifyUrl = new URL(verifyUrl)
+        gatewayVerifyUrl.searchParams.set("request_id", tran_id)
+        gatewayVerifyUrl.searchParams.set("store_id", storeId)
+        gatewayVerifyUrl.searchParams.set("signature_key", signatureKey)
+        gatewayVerifyUrl.searchParams.set("type", "json")
+
+        const response = await axios.get(gatewayVerifyUrl.toString(), {
             timeout: AAMARPAY_TIMEOUT_MS,
             headers: {
                 "Content-Type": "application/json",
@@ -416,61 +578,148 @@ const paymentVerifyController = async (req, res) => {
         }
 
         const payStatus = response.data.pay_status
+        const payStatusLower = String(payStatus || "").trim().toLowerCase()
 
-        // update order status if failed
-        if (payStatus == "Failed") {
-            await releaseOrderStockAndCoupon(existingOrder)
-            existingOrder.status = "failed"
-            await existingOrder.save()
-
+        if (["failed", "cancelled", "canceled"].includes(payStatusLower)) {
+            await releaseOrderStockAndCoupon(order)
+            const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "failed")
+            finalized = true
+            if (updatedOrder) {
+                updatedOrder.stockAdjusted = false
+                updatedOrder.couponRedeemed = false
+            }
             return res.status(400).json({
                 success: false,
                 message: "Payment failed",
-                order: existingOrder
+                order: updatedOrder || order
             })
         }
 
-        // update order status, adjust stock, redeem coupon and clear cart if successful
-        if (payStatus == "Successful") {
+        if (payStatusLower === "successful" || payStatusLower === "success") {
+            const expectedAmount = Number(order.amount)
+            const paidAmount = Number(response.data.amount)
+            const expectedCurrency = PAYMENT_CURRENCY
+            const paidCurrency = String(
+                response.data.currency || response.data.currency_alpha || ""
+            ).trim().toUpperCase()
+
+            const amountMismatch =
+                !Number.isFinite(expectedAmount) ||
+                !Number.isFinite(paidAmount) ||
+                Math.abs(paidAmount - expectedAmount) > 0.01
+            const currencyMismatch = !paidCurrency || paidCurrency !== expectedCurrency
+
+            if (amountMismatch || currencyMismatch) {
+                console.error(
+                    '[ERROR] Payment verification mismatch for order',
+                    tran_id,
+                    'expected amount/currency:',
+                    expectedAmount,
+                    expectedCurrency,
+                    'received:',
+                    response.data.amount,
+                    paidCurrency
+                )
+                const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "payment_review")
+                finalized = true
+                return res.status(400).json({
+                    success: false,
+                    message: "Payment amount or currency does not match the order total. This order requires manual review.",
+                    order: updatedOrder || order
+                })
+            }
+
             try {
-                await applyOrderStockAndCoupon(existingOrder)
+                await applyOrderStockAndCoupon(order)
             } catch (error) {
                 if (error.code === "INSUFFICIENT_STOCK") {
-                    await releaseOrderStockAndCoupon(existingOrder)
-                    existingOrder.status = "failed"
-                    await existingOrder.save()
-
-                    return res.status(400).json({
+                    console.error(
+                        '[ERROR] Payment succeeded but stock is unavailable for order',
+                        tran_id,
+                        error.message
+                    )
+                    await releaseOrderStockAndCoupon(order)
+                    const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "refund_required")
+                    finalized = true
+                    if (updatedOrder) {
+                        updatedOrder.stockAdjusted = false
+                        updatedOrder.couponRedeemed = false
+                    }
+                    return res.status(409).json({
                         success: false,
-                        message: error.message,
-                        order: existingOrder
+                        message: "Payment succeeded, but stock is no longer available. A refund is required.",
+                        order: updatedOrder || order
                     })
                 }
+
+                if (error.code === "COUPON_UNAVAILABLE") {
+                    console.error(
+                        '[ERROR] Payment succeeded but coupon redemption requires review for order',
+                        tran_id,
+                        error.message
+                    )
+                    const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "payment_review")
+                    finalized = true
+                    return res.status(409).json({
+                        success: false,
+                        message: "Payment succeeded, but coupon redemption requires manual review.",
+                        order: updatedOrder || order
+                    })
+                }
+
                 throw error
             }
 
-            existingOrder.status = "paid"
-            await existingOrder.save()
+            const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "paid")
+            finalized = true
 
-            await Cart.deleteMany({ owner: existingOrder.owner })
+            if (!updatedOrder) {
+                const latestOrder = await Order.findById(order._id)
+                if (latestOrder && PAID_LIKE_STATUSES.includes(normalizeOrderStatus(latestOrder.status))) {
+                    return res.status(200).json({
+                        success: true,
+                        message: "Payment Paid",
+                        order: latestOrder
+                    })
+                }
+                console.error('[ERROR] Failed to finalize paid status for order', tran_id)
+                return res.status(409).json({
+                    success: false,
+                    message: "Payment state changed while finalizing. Please refresh your order.",
+                    order: latestOrder || order
+                })
+            }
+
+            await Cart.deleteMany({ owner: updatedOrder.owner })
+            queueOrderConfirmationEmail(updatedOrder.email, updatedOrder)
 
             return res.status(200).json({
                 success: true,
                 message: "Payment Paid",
-                order: existingOrder
+                order: updatedOrder
             })
         }
+
+        await transitionOrderStatus(order._id, ["verifying"], previousStatus || "pending")
+        finalized = true
 
         return res.status(400).json({
             success: false,
             message: `Unhandled payment status: ${payStatus}`
         })
     } catch (error) {
+        if (lockedOrderId && previousStatus && !finalized) {
+            try {
+                await transitionOrderStatus(lockedOrderId, ["verifying"], previousStatus)
+            } catch (restoreError) {
+                console.error('[ERROR] Failed to restore order status after verification error:', restoreError?.message || restoreError)
+            }
+        }
+
         console.error(
             "[ERROR] Payment verification failed:",
             error?.name,
-            error?.message,
-            error?.stack
+            error?.message
         )
 
         if (error?.code === "PAYMENT_CONFIG_ERROR") {
@@ -505,7 +754,7 @@ const paymentVerifyController = async (req, res) => {
 const reOrderController = async (req, res) => {
     try {
         let { orderId } = req.body
-        const owner = req.user ? req.user._id : null
+        const owner = req.user && req.user._id ? req.user._id : null
 
         if (!owner) {
             return res.status(401).json({
@@ -539,7 +788,9 @@ const reOrderController = async (req, res) => {
 
         const orderLines = (orderData.products || []).map((item) => ({
             productId: getOrderProductId(item),
-            quantity: getOrderLineQuantity(item) || 1
+            quantity: getOrderLineQuantity(item) || 1,
+            size: String(item?.size || "").trim(),
+            color: String(item?.color || "").trim()
         }))
 
         let added = []
@@ -567,7 +818,6 @@ const reOrderController = async (req, res) => {
             ])
 
             const productMap = new Map(products.map((product) => [String(product._id), product]))
-            const cartMap = new Map(existingCarts.map((cart) => [String(cart.productId), cart]))
             const bulkOps = []
 
             for (const line of validLines) {
@@ -582,7 +832,12 @@ const reOrderController = async (req, res) => {
                     continue
                 }
 
-                const existingCart = cartMap.get(String(line.productId))
+                const existingCart = existingCarts.find((cart) => {
+                    if (String(cart.productId) !== String(line.productId)) return false
+                    const cartSize = String(cart.size || "").trim().toLowerCase()
+                    const cartColor = String(cart.color || "").trim().toLowerCase()
+                    return cartSize === line.size.toLowerCase() && cartColor === line.color.toLowerCase()
+                })
                 const currentQuantity = existingCart ? Number(existingCart.quantity) || 0 : 0
 
                 if (Number(existingProduct.stock) >= currentQuantity + line.quantity) {
@@ -590,7 +845,13 @@ const reOrderController = async (req, res) => {
                         bulkOps.push({
                             updateOne: {
                                 filter: { _id: existingCart._id, owner },
-                                update: { $set: { quantity: currentQuantity + line.quantity } }
+                                update: {
+                                    $set: {
+                                        quantity: currentQuantity + line.quantity,
+                                        size: line.size,
+                                        color: line.color
+                                    }
+                                }
                             }
                         })
                     } else {
@@ -599,6 +860,8 @@ const reOrderController = async (req, res) => {
                                 document: {
                                     productId: existingProduct._id,
                                     quantity: line.quantity,
+                                    size: line.size,
+                                    color: line.color,
                                     owner
                                 }
                             }
@@ -639,9 +902,13 @@ const reOrderController = async (req, res) => {
 
 // retry payment
 const retryPaymentController = async (req, res) => {
+    let lockedOrder = null
+    let acquiredStock = false
+    let acquiredCoupon = false
+
     try {
         const { orderId } = req.params
-        const owner = req.user ? req.user._id : null
+        const owner = req.user && req.user._id ? req.user._id : null
 
         if (!owner) {
             return res.status(401).json({
@@ -664,23 +931,23 @@ const retryPaymentController = async (req, res) => {
             })
         }
 
-        let order = await Order.findOne({ _id: orderId })
+        const existingOrder = await Order.findOne({ _id: orderId })
 
-        if (!order) {
+        if (!existingOrder) {
             return res.status(404).json({
                 success: false,
                 message: "Order not found"
             })
         }
 
-        if (order.owner.toString() !== owner.toString()) {
+        if (existingOrder.owner.toString() !== owner.toString()) {
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to retry this payment"
             })
         }
 
-        const currentStatus = String(order.status).toLowerCase()
+        const currentStatus = normalizeOrderStatus(existingOrder.status)
 
         if (currentStatus !== "failed" && currentStatus !== "pending") {
             return res.status(400).json({
@@ -688,6 +955,27 @@ const retryPaymentController = async (req, res) => {
                 message: "Only failed or pending orders can be retried"
             })
         }
+
+        const order = await Order.findOneAndUpdate(
+            {
+                _id: existingOrder._id,
+                retryInProgress: { $ne: true },
+                status: buildStatusFilter(["failed", "pending"])
+            },
+            {
+                $set: { retryInProgress: true }
+            },
+            { new: true }
+        )
+
+        if (!order) {
+            return res.status(409).json({
+                success: false,
+                message: "A payment retry is already in progress or the order status changed"
+            })
+        }
+
+        lockedOrder = order
 
         const orderLines = (order.products || [])
             .map((item) => ({
@@ -706,47 +994,129 @@ const retryPaymentController = async (req, res) => {
         ])
 
         const productMap = new Map(products.map((product) => [String(product._id), product]))
+        const requiredByProduct = new Map()
 
         for (const line of orderLines) {
             const product = productMap.get(String(line.productId))
 
             if (!product) {
+                await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
                 return res.status(400).json({
                     success: false,
                     message: "One or more products in this order are no longer available"
                 })
             }
 
-            if (getAvailableStock(product) < line.quantity) {
-                return res.status(400).json({
-                    success: false,
-                    message: `Insufficient stock for ${product.title}`
-                })
+            requiredByProduct.set(
+                String(line.productId),
+                (requiredByProduct.get(String(line.productId)) || 0) + line.quantity
+            )
+        }
+
+        if (!order.stockAdjusted) {
+            for (const [productId, requiredQuantity] of requiredByProduct.entries()) {
+                const product = productMap.get(productId)
+                if (getAvailableStock(product) < requiredQuantity) {
+                    await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+                    return res.status(400).json({
+                        success: false,
+                        message: `Insufficient stock for ${product?.title || "product"}`
+                    })
+                }
             }
         }
 
         if (order.coupon) {
-            if (!existingCoupon || existingCoupon.status !== "active") {
+            if (!existingCoupon) {
+                await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
                 return res.status(400).json({
                     success: false,
                     message: "Coupon is no longer valid"
                 })
             }
 
-            const alreadyRedeemed = (existingCoupon.redeemCustomers || []).some(
-                (customerId) => String(customerId) === String(owner)
-            )
-
-            if (alreadyRedeemed && !order.couponRedeemed) {
+            if (String(existingCoupon.status || "").toLowerCase() !== "active") {
+                await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
                 return res.status(400).json({
                     success: false,
-                    message: "You have already used this coupon"
+                    message: "Coupon is no longer valid"
+                })
+            }
+
+            if (isCouponExpired(existingCoupon)) {
+                await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+                return res.status(400).json({
+                    success: false,
+                    message: "Coupon has expired"
+                })
+            }
+
+            if (order.couponRedeemed) {
+                const limit = getCouponUsageLimit(existingCoupon)
+                if (limit !== null && getCouponUsageCount(existingCoupon) > limit) {
+                    await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+                    return res.status(400).json({
+                        success: false,
+                        message: "Coupon has reached its usage limit"
+                    })
+                }
+            } else {
+                if (isCouponUsageExhausted(existingCoupon)) {
+                    await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+                    return res.status(400).json({
+                        success: false,
+                        message: "Coupon has reached its usage limit"
+                    })
+                }
+
+                const alreadyRedeemed = (existingCoupon.redeemCustomers || []).some(
+                    (customerId) => String(customerId) === String(owner)
+                )
+
+                if (alreadyRedeemed) {
+                    await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+                    return res.status(400).json({
+                        success: false,
+                        message: "You have already used this coupon"
+                    })
+                }
+            }
+        }
+
+        const hadStockReservation = Boolean(order.stockAdjusted)
+        const hadCouponReservation = Boolean(order.couponRedeemed)
+
+        if (!hadStockReservation) {
+            try {
+                acquiredStock = await reserveOrderStock(order)
+            } catch (stockError) {
+                await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+                lockedOrder = null
+                return res.status(400).json({
+                    success: false,
+                    message: stockError.code === "INSUFFICIENT_STOCK"
+                        ? stockError.message
+                        : "Unable to reserve stock for this order"
+                })
+            }
+        }
+
+        if (order.coupon && !hadCouponReservation) {
+            try {
+                acquiredCoupon = await reserveCouponForOrder(order)
+            } catch (couponError) {
+                if (acquiredStock) await releaseOrderStock(order)
+                await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+                lockedOrder = null
+                return res.status(400).json({
+                    success: false,
+                    message: couponError.message || "Coupon is no longer valid"
                 })
             }
         }
 
         const { desc, cus_name, cus_email, cus_add1, cus_add2, cus_city, cus_state, cus_postcode, cus_phone, paymentMethod } = req.body
-        const tran_id = `eco_${Date.now()}`
+        const tran_id = makeTranId()
         const customerFields = getOrderCustomerFields(req.body, order)
         const address = customerFields.shippingAddress
 
@@ -764,10 +1134,28 @@ const retryPaymentController = async (req, res) => {
             cus_phone: cus_phone || customerFields.phone
         })
 
-        const data = await requestAamarPay(payload)
+        let data
+        try {
+            data = await requestAamarPay(payload)
+        } catch (gatewayError) {
+            if (acquiredCoupon) await releaseOrderCoupon(order)
+            if (acquiredStock) await releaseOrderStock(order)
+            acquiredCoupon = false
+            acquiredStock = false
+            await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+            lockedOrder = null
+            throw gatewayError
+        }
+
         const paymentUrl = typeof data?.payment_url === "string" ? data.payment_url.trim() : ""
 
         if (String(data?.result) !== "true" || !paymentUrl) {
+            if (acquiredCoupon) await releaseOrderCoupon(order)
+            if (acquiredStock) await releaseOrderStock(order)
+            acquiredCoupon = false
+            acquiredStock = false
+            await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+            lockedOrder = null
             return res.status(400).json({
                 success: false,
                 message: "Payment initiation rejected by gateway",
@@ -775,29 +1163,71 @@ const retryPaymentController = async (req, res) => {
             })
         }
 
-        order.tran_id = tran_id
-        order.status = "pending"
-        order.paymentMethod = paymentMethod || order.paymentMethod
-        order.fullName = customerFields.fullName || order.fullName
-        order.email = customerFields.email || order.email
-        order.phone = customerFields.phone || order.phone
-        order.shippingAddress = address
-        if (desc) order.desc = desc
-        await order.save()
+        const retryUpdate = {
+            tran_id,
+            status: "pending",
+            retryInProgress: false,
+            paymentMethod: paymentMethod || order.paymentMethod,
+            fullName: customerFields.fullName || order.fullName,
+            email: customerFields.email || order.email,
+            phone: customerFields.phone || order.phone,
+            shippingAddress: address,
+        }
+        if (desc) retryUpdate.desc = desc
+
+        const updatedOrder = await Order.findOneAndUpdate(
+            {
+                _id: order._id,
+                retryInProgress: true,
+                status: buildStatusFilter(["failed", "pending"])
+            },
+            {
+                $set: retryUpdate
+            },
+            { new: true }
+        )
+
+        if (!updatedOrder) {
+            if (acquiredCoupon) await releaseOrderCoupon(order)
+            if (acquiredStock) await releaseOrderStock(order)
+            acquiredCoupon = false
+            acquiredStock = false
+            await Order.updateOne({ _id: order._id }, { $set: { retryInProgress: false } })
+            lockedOrder = null
+            return res.status(409).json({
+                success: false,
+                message: "Order status changed while initiating payment retry. Please refresh and try again."
+            })
+        }
+
+        acquiredCoupon = false
+        acquiredStock = false
+        lockedOrder = null
 
         return res.status(200).json({
             success: true,
             message: "Payment retry initiated successfully",
             payment_url: paymentUrl,
-            order,
+            order: updatedOrder,
             data,
         })
     } catch (error) {
+        if (lockedOrder) {
+            try {
+                if (acquiredCoupon) await releaseOrderCoupon(lockedOrder)
+                if (acquiredStock) await releaseOrderStock(lockedOrder)
+                acquiredCoupon = false
+                acquiredStock = false
+                await Order.updateOne({ _id: lockedOrder._id }, { $set: { retryInProgress: false } })
+            } catch (unlockError) {
+                console.error('[ERROR] Failed to clear retry lock:', unlockError?.message || unlockError)
+            }
+        }
+
         console.error(
             "[ERROR] Payment retry failed:",
             error?.name,
-            error?.message,
-            error?.stack
+            error?.message
         )
 
         return handlePaymentGatewayError(res, error, "Internal server error while retrying payment")

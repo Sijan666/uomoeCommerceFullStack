@@ -69,9 +69,15 @@ const orderSchema = new Schema({
         type: String,
         enum: [
             'pending',
+            'verifying',
             'paid',
             'failed',
             'cancelled',
+            'processing',
+            'shipped',
+            'delivered',
+            'refund_required',
+            'payment_review',
             'Pending',
             'Processing',
             'Shipped',
@@ -87,8 +93,15 @@ const orderSchema = new Schema({
     couponRedeemed: {
         type: Boolean,
         default: false
+    },
+    retryInProgress: {
+        type: Boolean,
+        default: false
     }
 }, { timestamps: true }
 );
+
+orderSchema.index({ owner: 1, createdAt: -1 });
+orderSchema.index({ createdAt: -1 });
 
 module.exports = mongoose.model('Order', orderSchema);
