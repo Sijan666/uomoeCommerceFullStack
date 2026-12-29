@@ -305,6 +305,8 @@ const Banner = () => {
                       <Image
                         imgSrc={activeImage}
                         imgAlt={activeProduct?.title || activeLook.title}
+                        priority
+                        loading="eager"
                         className="!h-[200px] !w-full max-w-[92%] object-contain drop-shadow-[0_28px_38px_rgba(34,34,34,0.14)] sm:!h-[250px] md:!h-[290px] lg:!h-[480px] xl:!h-[540px]"
                       />
                       <div className="absolute bottom-4 left-4 z-[2] max-w-[75%] sm:bottom-6 sm:left-6">

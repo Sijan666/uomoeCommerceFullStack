@@ -1,5 +1,9 @@
 import { useState } from "react";
 import {
+  FaApplePay,
+  FaCcAmex,
+  FaCcMastercard,
+  FaCcVisa,
   FaFacebookF,
   FaInstagram,
   FaTwitter,
@@ -19,9 +23,9 @@ const navigation = [
     title: "COLLECTIONS",
     links: [
       { label: "All Arrivals", to: "/shop" },
-      { label: "Womenswear", to: "/shop" },
-      { label: "Menswear", to: "/shop" },
-      { label: "Accessories", to: "/shop" },
+      { label: "Womenswear", to: "/shop?category=womenswear" },
+      { label: "Menswear", to: "/shop?category=menswear" },
+      { label: "Accessories", to: "/shop?category=accessories" },
       { label: "Limited Editions", to: "/shop" },
     ],
   },
@@ -30,7 +34,7 @@ const navigation = [
     links: [
       { label: "The UOMO Journal", to: "/blog" },
       { label: "Our Story", to: "/about" },
-      { label: "Client Account", to: "/dashboard" },
+      { label: "Client Account", to: "/login", accountLink: true },
       { label: "Saved Archive", to: "/wishlist" },
       { label: "Contact Atelier", to: "/contact" },
       { label: "Shipping & FAQ", to: "/faq" },
@@ -46,90 +50,25 @@ const socialLinks = [
 ];
 
 const paymentMarks = [
-  {
-    label: "Visa",
-    mark: (
-      <svg viewBox="0 0 44 28" aria-hidden="true" className="h-full w-full">
-        <text
-          x="22"
-          y="19"
-          textAnchor="middle"
-          fill="#1A1F71"
-          fontFamily="Arial, sans-serif"
-          fontSize="13"
-          fontWeight="700"
-          fontStyle="italic"
-        >
-          VISA
-        </text>
-      </svg>
-    ),
-  },
+  { label: "Visa", mark: <FaCcVisa aria-hidden="true" className="h-6 w-9 text-[#1A1F71]" /> },
   {
     label: "Mastercard",
-    mark: (
-      <svg viewBox="0 0 44 28" aria-hidden="true" className="h-full w-full">
-        <circle cx="18" cy="14" r="8" fill="#EB001B" />
-        <circle cx="26" cy="14" r="8" fill="#F79E1B" fillOpacity="0.92" />
-      </svg>
-    ),
+    mark: <FaCcMastercard aria-hidden="true" className="h-6 w-9 text-[#EB001B]" />,
   },
   {
     label: "American Express",
-    mark: (
-      <svg viewBox="0 0 44 28" aria-hidden="true" className="h-full w-full">
-        <rect width="44" height="28" rx="2" fill="#2E77BC" />
-        <text
-          x="22"
-          y="12"
-          textAnchor="middle"
-          fill="white"
-          fontFamily="Arial, sans-serif"
-          fontSize="6.5"
-          fontWeight="700"
-        >
-          AMERICAN
-        </text>
-        <text
-          x="22"
-          y="21"
-          textAnchor="middle"
-          fill="white"
-          fontFamily="Arial, sans-serif"
-          fontSize="9"
-          fontWeight="700"
-        >
-          EXPRESS
-        </text>
-      </svg>
-    ),
+    mark: <FaCcAmex aria-hidden="true" className="h-6 w-9 text-[#2E77BC]" />,
   },
-  {
-    label: "Apple Pay",
-    mark: (
-      <svg viewBox="0 0 44 28" aria-hidden="true" className="h-full w-full">
-        <path
-          d="M14.1 12.2c0-2.2 1.8-3.7 3.7-3.8.1 1.9-1.4 3.8-3.7 3.8Zm8.2 7.9c-.7 1-1.5 2-2.6 2-1 0-1.4-.6-2.7-.6s-1.7.6-2.7.6c-1.1 0-1.8-.9-2.5-1.9-1.5-2.2-2.6-6.2-.9-8.9.8-1.3 2.1-2 3.5-2 1.1 0 1.9.6 2.6.6.7 0 1.8-.7 3.1-.6 1.2.1 2.3.7 3 1.7-2.6 1.4-2.2 5.1.5 6.1-.4 1.1-.8 2-1.3 3Z"
-          fill="#171512"
-        />
-        <text
-          x="34"
-          y="18"
-          textAnchor="middle"
-          fill="#171512"
-          fontFamily="Arial, sans-serif"
-          fontSize="8"
-          fontWeight="600"
-        >
-          Pay
-        </text>
-      </svg>
-    ),
-  },
+  { label: "Apple Pay", mark: <FaApplePay aria-hidden="true" className="h-6 w-9 text-[#171512]" /> },
 ];
 
 const Footer = () => {
-  const { settings } = useShop();
+  const { settings, user } = useShop();
+  const accountPath = !user
+    ? "/login"
+    : user.backendRole === "admin"
+      ? "/dashboard"
+      : "/profile";
   const [newsletterEmail, setNewsletterEmail] = useState("");
   const [newsletterMessage, setNewsletterMessage] = useState("");
   const [newsletterError, setNewsletterError] = useState("");
@@ -242,7 +181,7 @@ const Footer = () => {
                   {column.links.map((link) => (
                     <li key={link.label}>
                       <Link
-                        to={link.to}
+                        to={link.accountLink ? accountPath : link.to}
                         className="transition-colors duration-200 hover:text-[#171512]"
                       >
                         {link.label}

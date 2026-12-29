@@ -12,7 +12,18 @@ const finalFallback = `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(
   </svg>`,
 )}`;
 
-const Image = ({ imgSrc, fallbackSrc, className = "", imgAlt, alt, onError, ...rest }) => {
+const Image = ({
+  imgSrc,
+  fallbackSrc,
+  className = "",
+  imgAlt,
+  alt,
+  onError,
+  loading = "lazy",
+  priority = false,
+  fetchPriority,
+  ...rest
+}) => {
   const fallbackUsed = useRef(false);
   const imageRef = useRef(null);
 
@@ -44,7 +55,9 @@ const Image = ({ imgSrc, fallbackSrc, className = "", imgAlt, alt, onError, ...r
       src={imgSrc || fallbackSrc || finalFallback}
       className={className}
       alt={imgAlt ?? alt ?? ""}
-      loading="lazy"
+      loading={priority ? "eager" : loading}
+      fetchPriority={fetchPriority ?? (priority ? "high" : "auto")}
+      decoding="async"
       onError={handleError}
     />
   );

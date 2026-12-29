@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { FiX } from "react-icons/fi";
 import Button from "./Button";
 import Image from "./Image";
+import fallbackNewsletterImage from "../assets/1.png";
 import { getErrorMessage } from "../services/api";
 import { subscribeNewsletter } from "../services/storeApi";
 
@@ -51,6 +53,11 @@ const NewsletterModal = () => {
     const trimmedEmail = email.trim().toLowerCase();
 
     if (!trimmedEmail || isSubmitting) return;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setMessage("");
+      setError("Enter a valid email address.");
+      return;
+    }
 
     setIsSubmitting(true);
     setMessage("");
@@ -77,31 +84,19 @@ const NewsletterModal = () => {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 transition-all duration-300">
       <div className="relative flex max-h-[90vh] w-full max-w-[900px] flex-col overflow-y-auto bg-white shadow-2xl md:flex-row md:gap-x-4 lg:h-[450px] lg:max-h-none lg:gap-x-10">
         <Button
-          btnText={
-            <svg
-              className="h-6 w-6"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth="1.5"
-                d="M6 18L18 6M6 6l12 12"
-              />
-            </svg>
-          }
+          btnText={<FiX aria-hidden="true" className="h-6 w-6" />}
           onClick={close}
           aria-label="Dismiss newsletter signup"
           className="absolute right-4 top-4 z-10 text-gray-500 transition-colors hover:text-black"
         />
-        <div className="relative w-full overflow-hidden lg:w-[450px]">
+        <div className="relative min-h-[220px] w-full overflow-hidden sm:min-h-[280px] lg:min-h-0 lg:w-[450px]">
           <Image
             imgSrc="https://images.unsplash.com/photo-1580303153022-9065e6c03f22?auto=format&fit=crop&w=1600&q=80"
-            fallbackSrc="/assets/1.png"
+            fallbackSrc={fallbackNewsletterImage}
             className="absolute inset-0 h-full w-full object-cover"
             imgAlt="UOMO editorial collection"
+            priority
+            loading="eager"
           />
         </div>
         <div className="flex w-full min-w-0 flex-col justify-center bg-white p-4 sm:p-6 md:flex-1 lg:w-[370px] lg:flex-none lg:p-4">

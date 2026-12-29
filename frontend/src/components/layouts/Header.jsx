@@ -186,7 +186,7 @@ const Header = () => {
   return (
     <>
       <header>
-        <div className="pt-[29px] pb-[19px]">
+        <div className="lg:pt-[29px] lg:pb-[19px]">
           <Container>
             {/* large device header */}
             <div className="hidden lg:block ">
@@ -472,7 +472,7 @@ const Header = () => {
                     >
                       <Image
                         imgSrc={logo}
-                        className="max-[374px]:!w-[88px]"
+                        className="h-7 w-auto object-contain max-[374px]:!w-[88px] sm:h-8"
                         imgAlt="UOMO"
                       />
                     </Link>
@@ -834,7 +834,7 @@ const Header = () => {
               {showSearch && (
                 <div
                   ref={mobileSearchRef}
-                  className="lg:hidden fixed top-14 sm:top-16 left-0 z-[1000] w-full max-w-full max-h-[calc(100dvh-3.5rem)] sm:max-h-[calc(100dvh-4rem)] overflow-x-hidden overflow-y-auto bg-white border-y border-[#E4E4E4] px-4 py-5 shadow-md"
+                  className="lg:hidden fixed top-[68px] sm:top-[76px] left-0 z-[1000] w-full max-w-full max-h-[calc(100dvh-68px)] sm:max-h-[calc(100dvh-76px)] overflow-x-hidden overflow-y-auto bg-white border-y border-[#E4E4E4] px-4 py-5 shadow-md"
                 >
                   <form onSubmit={submitSearch} className="flex items-center">
                     <input
