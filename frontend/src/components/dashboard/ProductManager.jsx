@@ -30,18 +30,45 @@ import {
   formatMoney,
   getProductImage,
 } from "./dashboardUtils";
+import { fetchAdminCategories, fetchAdminSubCategories } from "../../services/adminApi";
+import { getErrorMessage } from "../../services/api";
+
+const STATUS_SELECT_OPTIONS = ["Active", "Draft", "Archived"];
+
+const STATUS_TO_BACKEND = {
+  Active: "approved",
+  Approved: "approved",
+  Draft: "pending",
+  Pending: "pending",
+  Archived: "rejected",
+  Rejected: "rejected",
+  approved: "approved",
+  pending: "pending",
+  rejected: "rejected",
+};
+
+const STATUS_TO_UI = {
+  approved: "Active",
+  pending: "Draft",
+  rejected: "Archived",
+};
+
+const toUiStatus = (status) => STATUS_TO_UI[String(status || "").toLowerCase()] || "Draft";
+const toBackendStatus = (status) =>
+  STATUS_TO_BACKEND[status] || STATUS_TO_BACKEND[String(status || "").toLowerCase()] || "pending";
 
 const EMPTY_FORM = {
   title: "",
   shortDescription: "",
-  category: "",
+  categoryId: "",
+  subCategoryId: "",
   brand: "UOMO",
   price: "",
   discountPercentage: "0",
   stock: "0",
   status: "Active",
   thumbnail: "",
-  sizes: "S, M, L, XL",
+  sizes: "",
   description: "",
 };
 
@@ -67,8 +94,16 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
   const [editingProduct, setEditingProduct] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [errors, setErrors] = useState({});
+  const [actionError, setActionError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [bulkUpdating, setBulkUpdating] = useState(false);
   const [notice, setNotice] = useState("");
+  const [categories, setCategories] = useState([]);
+  const [subCategories, setSubCategories] = useState([]);
+  const [optionsLoading, setOptionsLoading] = useState(true);
+  const [optionsError, setOptionsError] = useState("");
   const handledSignalRef = useRef(0);
 
   useEffect(() => {
@@ -77,24 +112,69 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const categories = useMemo(
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [categoryList, subCategoryList] = await Promise.all([
+          fetchAdminCategories(),
+          fetchAdminSubCategories(),
+        ]);
+        if (!active) return;
+        setCategories(categoryList.filter(Boolean));
+        setSubCategories(subCategoryList.filter(Boolean));
+        setOptionsError("");
+      } catch (error) {
+        if (!active) return;
+        setOptionsError(
+          getErrorMessage(error, "Unable to load categories for the product form."),
+        );
+      } finally {
+        if (active) setOptionsLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const categoryOptions = useMemo(() => {
+    const map = new Map();
+    categories.forEach((category) => {
+      if (category?.id) map.set(String(category.id), category.name || category.id);
+    });
+    products.forEach((product) => {
+      if (product.categoryId && !map.has(String(product.categoryId))) {
+        map.set(String(product.categoryId), product.category || product.categoryId);
+      }
+    });
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }, [categories, products]);
+
+  const activeSubCategories = useMemo(
     () =>
-      Array.from(new Set(products.map((product) => product.category).filter(Boolean))).sort(
-        (a, b) => String(a).localeCompare(String(b)),
+      subCategories.filter(
+        (subCategory) =>
+          !form.categoryId || String(subCategory.categoryId) === String(form.categoryId),
       ),
-    [products],
+    [form.categoryId, subCategories],
   );
 
   const filteredProducts = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return products.filter((product) => {
-      const status = product.status || "Active";
+      const status = toUiStatus(product.status);
       const matchesSearch = needle
         ? [product.title, product.category, product.brand, product.slug]
             .filter(Boolean)
             .some((field) => String(field).toLowerCase().includes(needle))
         : true;
-      const matchesCategory = categoryFilter === "all" || product.category === categoryFilter;
+      const matchesCategory =
+        categoryFilter === "all" ||
+        product.category === categoryFilter ||
+        String(product.categoryId) === String(categoryFilter);
       const matchesStatus = statusFilter === "all" || status === statusFilter;
       return matchesSearch && matchesCategory && matchesStatus;
     });
@@ -104,6 +184,7 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
     setEditingProduct(null);
     setForm(EMPTY_FORM);
     setErrors({});
+    setActionError("");
     setFormOpen(true);
   };
 
@@ -112,19 +193,19 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
     setForm({
       title: product.title || "",
       shortDescription: product.shortDescription || "",
-      category: product.category || "",
+      categoryId: product.categoryId || "",
+      subCategoryId: product.subCategoryId || "",
       brand: product.brand || "UOMO",
       price: product.price ?? "",
       discountPercentage: String(product.discountPercentage ?? 0),
       stock: String(product.stock ?? 0),
-      status: product.status || "Active",
+      status: toUiStatus(product.status),
       thumbnail: getProductImage(product),
-      sizes: Array.isArray(product.sizes) && product.sizes.length
-        ? product.sizes.join(", ")
-        : "S, M, L, XL",
+      sizes: Array.isArray(product.sizes) ? product.sizes.join(", ") : "",
       description: product.description || "",
     });
     setErrors({});
+    setActionError("");
     setFormOpen(true);
   };
 
@@ -136,28 +217,38 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
   }, [quickAddSignal, onQuickAddHandled]);
 
   const closeForm = () => {
+    if (submitting) return;
     setFormOpen(false);
     setEditingProduct(null);
     setErrors({});
+    setActionError("");
   };
 
   const updateField = (field, value) => {
-    setForm((current) => ({ ...current, [field]: value }));
+    setForm((current) => ({
+      ...current,
+      [field]: value,
+      ...(field === "categoryId" ? { subCategoryId: "" } : {}),
+    }));
     if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }));
   };
 
   const validateForm = () => {
     const nextErrors = {};
     if (!form.title.trim()) nextErrors.title = "Product title is required.";
-    if (!form.category.trim()) nextErrors.category = "Category is required.";
+    if (!form.categoryId) nextErrors.categoryId = "Choose a category.";
+    if (!form.subCategoryId) nextErrors.subCategoryId = "Choose a subcategory.";
     if (!form.shortDescription.trim()) nextErrors.shortDescription = "Short description is required.";
+    if (!form.description.trim()) nextErrors.description = "Description is required.";
     const price = Number(form.price);
-    if (form.price === "" || !Number.isFinite(price) || price < 0) {
-      nextErrors.price = "Enter a valid price.";
+    if (form.price === "" || !Number.isFinite(price) || price <= 0) {
+      nextErrors.price = "Enter a price greater than zero.";
     }
     const discount = Number(form.discountPercentage);
-    if (!Number.isFinite(discount) || discount < 0 || discount > 95) {
-      nextErrors.discountPercentage = "Use a discount between 0 and 95.";
+    if (!Number.isFinite(discount) || discount < 0 || discount >= 100) {
+      nextErrors.discountPercentage = "Use a discount between 0 and 99.";
+    } else if (price > 0 && ((price * (100 - discount)) / 100) >= price && discount > 0) {
+      nextErrors.discountPercentage = "Discount must be lower than the price.";
     }
     const stock = Number(form.stock);
     if (!Number.isFinite(stock) || stock < 0) {
@@ -166,36 +257,54 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
     return nextErrors;
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
     const nextErrors = validateForm();
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
+    const discount = Number(form.discountPercentage) || 0;
     const values = {
       title: form.title.trim(),
       shortDescription: form.shortDescription.trim(),
-      category: form.category.trim(),
+      category: form.categoryId,
+      subCategory: form.subCategoryId,
       brand: form.brand.trim() || "UOMO",
       price: Number(form.price),
-      discountPercentage: Number(form.discountPercentage) || 0,
+      discountPrice: discount,
+      discountType: "percent",
       stock: Math.floor(Number(form.stock) || 0),
-      status: form.status,
+      status: toBackendStatus(form.status),
       thumbnail: form.thumbnail.trim(),
       sizes: form.sizes,
       description: form.description.trim(),
     };
 
-    if (editingProduct) {
-      adminUpdateProduct(editingProduct.id, values);
-      appendActivity("Product updated", `${values.title} was refined in the catalog`);
-      setNotice(`${values.title} updated.`);
-    } else {
-      adminAddProduct(values);
-      appendActivity("Product added", `${values.title} joined the archive`);
-      setNotice(`${values.title} added to the catalog.`);
+    setSubmitting(true);
+    setActionError("");
+    try {
+      if (editingProduct) {
+        await adminUpdateProduct(editingProduct.id, values);
+        appendActivity("Product updated", `${values.title} was refined in the catalog`);
+        setNotice(`${values.title} updated.`);
+      } else {
+        await adminAddProduct(values);
+        appendActivity("Product added", `${values.title} joined the archive`);
+        setNotice(`${values.title} added to the catalog.`);
+      }
+      setFormOpen(false);
+      setEditingProduct(null);
+      setErrors({});
+    } catch (error) {
+      setActionError(
+        getErrorMessage(
+          error,
+          editingProduct ? "Unable to update product." : "Unable to create product.",
+        ),
+      );
+    } finally {
+      setSubmitting(false);
     }
-    closeForm();
   };
 
   const toggleSelect = (id) => {
@@ -220,12 +329,32 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
     }
   };
 
-  const applyBulkStatus = (status) => {
-    if (!selectedIds.length) return;
-    adminBulkUpdateProducts(selectedIds, { status });
-    appendActivity("Catalog updated", `${selectedIds.length} pieces set to ${status}`);
-    setNotice(`${selectedIds.length} product${selectedIds.length === 1 ? "" : "s"} set to ${status}.`);
-    setSelectedIds([]);
+  const applyBulkStatus = async (status) => {
+    if (!selectedIds.length || bulkUpdating) return;
+    const backendStatus = toBackendStatus(status);
+    setBulkUpdating(true);
+    setActionError("");
+    try {
+      await adminBulkUpdateProducts(selectedIds, { status: backendStatus });
+      appendActivity("Catalog updated", `${selectedIds.length} pieces set to ${status}`);
+      setNotice(
+        `${selectedIds.length} product${selectedIds.length === 1 ? "" : "s"} set to ${status}.`,
+      );
+      setSelectedIds([]);
+    } catch (error) {
+      const failures = Array.isArray(error?.failures) ? error.failures : [];
+      const failedDetail = failures.length
+        ? ` Failed: ${failures
+            .slice(0, 3)
+            .map((failure) => `${failure.id} (${failure.message})`)
+            .join("; ")}${failures.length > 3 ? ` and ${failures.length - 3} more` : ""}.`
+        : "";
+      setActionError(
+        `${getErrorMessage(error, "Unable to update selected products.")}${failedDetail}`,
+      );
+    } finally {
+      setBulkUpdating(false);
+    }
   };
 
   const clearFilters = () => {
@@ -234,13 +363,23 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
     setStatusFilter("all");
   };
 
-  const confirmDelete = () => {
-    if (!deleteTarget) return;
-    adminDeleteProduct(deleteTarget.id);
-    appendActivity("Product removed", `${deleteTarget.title} was removed from the archive`);
-    setSelectedIds((current) => current.filter((id) => id !== String(deleteTarget.id)));
-    setNotice(`${deleteTarget.title} removed from the catalog.`);
-    setDeleteTarget(null);
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setActionError("");
+    try {
+      await adminDeleteProduct(deleteTarget.id);
+      appendActivity("Product removed", `${deleteTarget.title} was removed from the archive`);
+      setSelectedIds((current) => current.filter((id) => id !== String(deleteTarget.id)));
+      setNotice(`${deleteTarget.title} removed from the catalog.`);
+      setDeleteTarget(null);
+    } catch (error) {
+      setActionError(
+        getErrorMessage(error, `Unable to delete "${deleteTarget.title}".`),
+      );
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const hasFilters = Boolean(search.trim()) || categoryFilter !== "all" || statusFilter !== "all";
@@ -288,6 +427,26 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
         </div>
       ) : null}
 
+      {actionError ? (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700"
+        >
+          <FiAlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="break-words">{actionError}</span>
+        </div>
+      ) : null}
+
+      {optionsError ? (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs font-medium text-amber-800"
+        >
+          <FiAlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="break-words">{optionsError}</span>
+        </div>
+      ) : null}
+
       <Card className="min-w-0">
         <div className="border-b border-[#E6E1D8] p-3.5 sm:p-4">
           <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_200px_165px]">
@@ -313,9 +472,9 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
                 className={selectClass}
               >
                 <option value="all">All categories</option>
-                {categories.map((category) => (
-                  <option key={category} value={category}>
-                    {category}
+                {categoryOptions.map((category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.name}
                   </option>
                 ))}
               </select>
@@ -331,9 +490,11 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
                 className={selectClass}
               >
                 <option value="all">All statuses</option>
-                <option value="Active">Active</option>
-                <option value="Draft">Draft</option>
-                <option value="Archived">Archived</option>
+                {STATUS_SELECT_OPTIONS.map((status) => (
+                  <option key={status} value={status}>
+                    {status}
+                  </option>
+                ))}
               </select>
               <span className="pointer-events-none absolute right-0 top-0 flex h-10 w-9 items-center justify-center text-[#8E877D]">
                 <FiChevronDown className="h-3.5 w-3.5" />
@@ -361,13 +522,14 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
             <span className="mr-1 text-[11px] font-medium text-[#756F66]">
               {selectedIds.length} selected
             </span>
-            {["Active", "Draft", "Archived"].map((status) => (
+            {STATUS_SELECT_OPTIONS.map((status) => (
               <Button
                 key={status}
                 type="button"
+                disabled={bulkUpdating}
                 onClick={() => applyBulkStatus(status)}
-                className="inline-flex h-8 items-center justify-center rounded-lg border border-[#E6E1D8] bg-white px-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#171512] transition-colors hover:border-[#171512]"
-                btnText={`Set ${status}`}
+                className="inline-flex h-8 items-center justify-center rounded-lg border border-[#E6E1D8] bg-white px-2.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#171512] transition-colors hover:border-[#171512] disabled:cursor-not-allowed disabled:opacity-50"
+                btnText={bulkUpdating ? "Updating..." : `Set ${status}`}
               />
             ))}
             <Button
@@ -402,7 +564,7 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
             <tbody>
               {filteredProducts.length ? (
                 filteredProducts.map((product) => {
-                  const status = product.status || "Active";
+                  const status = toUiStatus(product.status);
                   const stock = Number(product.stock) || 0;
                   const isSelected = selectedIds.includes(String(product.id));
                   return (
@@ -536,6 +698,16 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
         widthClass="sm:max-w-xl"
       >
         <form onSubmit={handleSubmit} noValidate className="flex min-w-0 flex-col gap-4">
+          {actionError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-medium text-red-700"
+            >
+              <FiAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="break-words">{actionError}</span>
+            </div>
+          ) : null}
+
           <div className="flex min-w-0 items-center gap-3 rounded-2xl border border-[#E6E1D8] bg-[#F7F5F2]/60 p-3">
             <ProductThumb
               src={form.thumbnail}
@@ -548,7 +720,9 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
                 {form.title.trim() || "Untitled piece"}
               </p>
               <p className="mt-0.5 text-[11px] text-[#756F66]">
-                {form.category.trim() || "Uncategorised"} ·{" "}
+                {categoryOptions.find((category) => category.id === form.categoryId)?.name ||
+                  "Uncategorised"}{" "}
+                ·{" "}
                 {formatMoney(
                   Number(form.price) *
                     (1 - Math.min(95, Math.max(0, Number(form.discountPercentage) || 0)) / 100),
@@ -583,23 +757,59 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
               <label htmlFor="product-category" className={labelClass}>
                 Category
               </label>
-              <input
-                id="product-category"
-                type="text"
-                list="dashboard-category-options"
-                value={form.category}
-                aria-invalid={Boolean(errors.category)}
-                onChange={(event) => updateField("category", event.target.value)}
-                placeholder="e.g. outerwear"
-                className={inputClass}
-              />
-              <datalist id="dashboard-category-options">
-                {categories.map((category) => (
-                  <option key={category} value={category} />
-                ))}
-              </datalist>
-              {errors.category ? (
-                <p className="mt-1 text-[11px] text-[#C32929]">{errors.category}</p>
+              <div className="relative min-w-0">
+                <select
+                  id="product-category"
+                  value={form.categoryId}
+                  disabled={optionsLoading}
+                  aria-invalid={Boolean(errors.categoryId)}
+                  onChange={(event) => updateField("categoryId", event.target.value)}
+                  className={selectClass}
+                >
+                  <option value="">Select category</option>
+                  {categoryOptions.map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.name}
+                    </option>
+                  ))}
+                </select>
+                <span className="pointer-events-none absolute right-0 top-0 flex h-10 w-9 items-center justify-center text-[#8E877D]">
+                  <FiChevronDown className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              {errors.categoryId ? (
+                <p className="mt-1 text-[11px] text-[#C32929]">{errors.categoryId}</p>
+              ) : null}
+            </div>
+
+            <div className="min-w-0">
+              <label htmlFor="product-subcategory" className={labelClass}>
+                Subcategory
+              </label>
+              <div className="relative min-w-0">
+                <select
+                  id="product-subcategory"
+                  value={form.subCategoryId}
+                  disabled={optionsLoading || !form.categoryId}
+                  aria-invalid={Boolean(errors.subCategoryId)}
+                  onChange={(event) => updateField("subCategoryId", event.target.value)}
+                  className={selectClass}
+                >
+                  <option value="">
+                    {form.categoryId ? "Select subcategory" : "Choose a category first"}
+                  </option>
+                  {activeSubCategories.map((subCategory) => (
+                    <option key={subCategory.id} value={subCategory.id}>
+                      {subCategory.name}
+                    </option>
+                  ))}
+                </select>
+                <span className="pointer-events-none absolute right-0 top-0 flex h-10 w-9 items-center justify-center text-[#8E877D]">
+                  <FiChevronDown className="h-3.5 w-3.5" />
+                </span>
+              </div>
+              {errors.subCategoryId ? (
+                <p className="mt-1 text-[11px] text-[#C32929]">{errors.subCategoryId}</p>
               ) : null}
             </div>
 
@@ -689,9 +899,11 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
                   onChange={(event) => updateField("status", event.target.value)}
                   className={selectClass}
                 >
-                  <option value="Active">Active</option>
-                  <option value="Draft">Draft</option>
-                  <option value="Archived">Archived</option>
+                  {STATUS_SELECT_OPTIONS.map((status) => (
+                    <option key={status} value={status}>
+                      {status}
+                    </option>
+                  ))}
                 </select>
                 <span className="pointer-events-none absolute right-0 top-0 flex h-10 w-9 items-center justify-center text-[#8E877D]">
                   <FiChevronDown className="h-3.5 w-3.5" />
@@ -736,10 +948,14 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
                 id="product-description"
                 rows={4}
                 value={form.description}
+                aria-invalid={Boolean(errors.description)}
                 onChange={(event) => updateField("description", event.target.value)}
                 placeholder="Materials, fit and atelier notes..."
                 className={textareaClass}
               />
+              {errors.description ? (
+                <p className="mt-1 text-[11px] text-[#C32929]">{errors.description}</p>
+              ) : null}
             </div>
           </div>
 
@@ -747,13 +963,21 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
             <Button
               type="button"
               onClick={closeForm}
+              disabled={submitting}
               className={`${buttonStyles.secondary} w-full min-[420px]:w-auto`}
               btnText="Cancel"
             />
             <Button
               type="submit"
+              disabled={submitting}
               className={`${buttonStyles.primary} w-full min-[420px]:w-auto`}
-              btnText={editingProduct ? "Save changes" : "Add product"}
+              btnText={
+                submitting
+                  ? "Saving..."
+                  : editingProduct
+                    ? "Save changes"
+                    : "Add product"
+              }
             />
           </div>
         </form>
@@ -767,10 +991,12 @@ const ProductManager = ({ quickAddSignal = 0, onQuickAddHandled }) => {
             ? `${deleteTarget.title} will be removed from the catalog. This action cannot be undone.`
             : ""
         }
-        confirmLabel="Delete"
+        confirmLabel={deleting ? "Deleting..." : "Delete"}
         cancelLabel="Keep product"
         onConfirm={confirmDelete}
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
       />
     </div>
   );

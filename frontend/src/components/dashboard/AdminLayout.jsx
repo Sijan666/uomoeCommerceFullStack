@@ -33,14 +33,11 @@ import {
   inputClass,
 } from "./DashboardUi";
 import {
-  DEFAULT_SETTINGS,
-  SETTINGS_KEY,
   formatMoney,
   getOrderCustomerEmail,
   getOrderCustomerName,
   getProductImage,
   normalizeOrderStatus,
-  useStoredState,
 } from "./dashboardUtils";
 
 const NAV_ITEMS = [
@@ -182,7 +179,7 @@ const SidebarContent = ({
             </p>
           </div>
           <p className="mt-2 text-[11px] leading-relaxed text-white/45">
-            Catalog, orders, promos and settings stay synced locally in this browser.
+            Catalog, orders, promos and settings sync with the store backend.
           </p>
         </div>
       </div>
@@ -205,15 +202,14 @@ const SidebarContent = ({
         />
       ) : null}
       <p className="px-2 text-center text-[9px] uppercase tracking-[0.2em] text-white/30 lg:hidden">
-        Local admin session
+        Admin session
       </p>
     </div>
   </div>
 );
 
 const AdminLayout = ({ activeView, onNavigate, onAddProduct, children }) => {
-  const { products, orders } = useShop();
-  const [settings] = useStoredState(SETTINGS_KEY, DEFAULT_SETTINGS);
+  const { products, orders, settings } = useShop();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [isDesktop, setIsDesktop] = useState(

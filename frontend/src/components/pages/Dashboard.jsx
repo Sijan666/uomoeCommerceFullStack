@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { useShop } from "../../context/ShopContext";
@@ -8,18 +8,18 @@ import Image from "../Image";
 import logo from "/logo.png";
 import AdminLayout from "../dashboard/AdminLayout";
 import AnalyticsView from "../dashboard/AnalyticsView";
+import CategoryManager from "../dashboard/CategoryManager";
 import CustomerManager from "../dashboard/CustomerManager";
 import DashboardOverview from "../dashboard/DashboardOverview";
 import InventoryAlerts from "../dashboard/InventoryAlerts";
 import MarketingPromos from "../dashboard/MarketingPromos";
 import OrderManager from "../dashboard/OrderManager";
 import ProductManager from "../dashboard/ProductManager";
+import ReviewManager from "../dashboard/ReviewManager";
 import StoreSettings from "../dashboard/StoreSettings";
 import Users from "../dashboard/Users";
 import { purgeLegacySeeds } from "../dashboard/dashboardUtils";
 import { buttonStyles } from "../dashboard/DashboardUi";
-
-const ADMIN_EMAIL = "majharulislamsijan.dev@gmail.com";
 
 const VIEW_COMPONENTS = {
   overview: DashboardOverview,
@@ -29,6 +29,8 @@ const VIEW_COMPONENTS = {
   users: Users,
   marketing: MarketingPromos,
   inventory: InventoryAlerts,
+  categories: CategoryManager,
+  reviews: ReviewManager,
   analytics: AnalyticsView,
   settings: StoreSettings,
 };
@@ -82,10 +84,9 @@ const AdminAccessGate = ({ signedInEmail }) => {
 
 const Dashboard = () => {
   const { user } = useShop();
-  useState(() => {
+  useEffect(() => {
     purgeLegacySeeds();
-    return null;
-  });
+  }, []);
   const [activeView, setActiveView] = useState("overview");
   const [quickAddSignal, setQuickAddSignal] = useState(0);
 
@@ -102,7 +103,7 @@ const Dashboard = () => {
     setQuickAddSignal(0);
   }, []);
 
-  const isAdmin = String(user?.email || "").trim().toLowerCase() === ADMIN_EMAIL;
+  const isAdmin = user?.backendRole === "admin";
 
   if (!isAdmin) {
     return <AdminAccessGate signedInEmail={user?.email || ""} />;

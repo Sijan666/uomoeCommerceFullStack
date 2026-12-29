@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../services/api";
 import { normalizeProduct } from "../../services/mappers";
 import { fetchProducts } from "../../services/productApi";
@@ -53,150 +53,57 @@ export async function fetchUsers() {
   }));
 }
 
-export const ADMIN_EVENT = "uomo-admin-update";
-export const ADMIN_CATALOG_KEY = "uomo_admin_catalog_v1";
-export const PROMOS_KEY = "uomo_admin_promos_v1";
-export const FLASH_SALE_KEY = "uomo_admin_flash_sale_v1";
-export const SETTINGS_KEY = "uomo_admin_store_settings_v1";
-export const ACTIVITY_KEY = "uomo_admin_activity_v1";
-export const NEWSLETTER_KEY = "uomo_newsletter_emails";
-
 export const ORDER_STATUSES = ["Pending", "Processing", "Shipped", "Delivered", "Cancelled"];
 
-export const EMPTY_FLASH_SALE = {
-  enabled: false,
-  badge: "",
-  title: "",
-  message: "",
-  endsAt: "",
-};
-
-const LEGACY_SEED_ACTIVITY_PREFIX = "ACT-SEED-";
-const LEGACY_SEED_SUBSCRIBERS = new Set([
-  "amelia.hart@example.com",
-  "julian.mercer@example.com",
-  "sofia.laurent@example.com",
-  "marcus.chen@example.com",
-  "elena.rossi@example.com",
-  "noah.williams@example.com",
-  "clara.moreau@example.com",
-  "theo.anderson@example.com",
-]);
-const LEGACY_SEED_PROMO_IDS = new Set(["promo-save10", "promo-uomo15", "promo-uomo20"]);
-
-const sanitizeStoredValue = (key, value) => {
-  if (key === ACTIVITY_KEY) {
-    if (!Array.isArray(value)) return [];
-    return value.filter(
-      (entry) => entry && !String(entry.id || "").startsWith(LEGACY_SEED_ACTIVITY_PREFIX),
-    );
-  }
-
-  if (key === NEWSLETTER_KEY) {
-    if (!Array.isArray(value)) return [];
-    return value.filter((entry) => {
-      const email = typeof entry === "string" ? entry : entry?.email;
-      return !LEGACY_SEED_SUBSCRIBERS.has(String(email || "").trim().toLowerCase());
-    });
-  }
-
-  if (key === PROMOS_KEY) {
-    if (!Array.isArray(value)) return [];
-    return value.filter((entry) => entry && !LEGACY_SEED_PROMO_IDS.has(String(entry.id || "")));
-  }
-
-  if (key === FLASH_SALE_KEY) {
-    if (!value || typeof value !== "object") return { ...EMPTY_FLASH_SALE };
-    const isLegacySeed = value.badge === "PRIVATE EVENT" && value.title === "Mid-Season Atelier Event";
-    if (isLegacySeed) return { ...EMPTY_FLASH_SALE };
-  }
-
-  return value;
-};
-
-export const readStore = (key, fallback) => {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (raw === null) return fallback;
-    return sanitizeStoredValue(key, JSON.parse(raw));
-  } catch {
-    return fallback;
-  }
-};
+// Older builds persisted admin catalog, promo, settings, activity and newsletter
+// records in localStorage. Remove those legacy keys; business data now comes from
+// the backend API only.
+const LEGACY_STORAGE_KEYS = [
+  "uomo_admin_catalog_v1",
+  "uomo_admin_promos_v1",
+  "uomo_admin_flash_sale_v1",
+  "uomo_admin_store_settings_v1",
+  "uomo_admin_activity_v1",
+  "uomo_newsletter_emails",
+];
 
 export const purgeLegacySeeds = () => {
-  [ACTIVITY_KEY, NEWSLETTER_KEY, PROMOS_KEY, FLASH_SALE_KEY].forEach((key) => {
+  LEGACY_STORAGE_KEYS.forEach((key) => {
     try {
-      const raw = window.localStorage.getItem(key);
-      if (raw === null) return;
-      const parsed = JSON.parse(raw);
-      const sanitized = sanitizeStoredValue(key, parsed);
-      if (JSON.stringify(parsed) !== JSON.stringify(sanitized)) {
-        window.localStorage.setItem(key, JSON.stringify(sanitized));
-      }
+      window.localStorage.removeItem(key);
     } catch {
+      // Ignore storage access errors.
     }
   });
 };
 
-export const writeStore = (key, value) => {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-  }
-  window.dispatchEvent(new CustomEvent(ADMIN_EVENT, { detail: { key } }));
+let activityEntries = [];
+const activityListeners = new Set();
+
+export const appendActivity = (action, detail) => {
+  const entry = {
+    id: `ACT-${Date.now()}-${Math.floor(Math.random() * 9000) + 1000}`,
+    action,
+    detail,
+    time: new Date().toISOString(),
+  };
+  activityEntries = [entry, ...activityEntries].slice(0, 40);
+  activityListeners.forEach((listener) => listener(activityEntries));
 };
 
-export function useStoredState(key, initialValue) {
-  const [value, setValue] = useState(() => {
-    const existing = readStore(key, undefined);
-    if (existing !== undefined) {
-      try {
-        window.localStorage.setItem(key, JSON.stringify(existing));
-      } catch {
-      }
-      return existing;
-    }
-    const seeded = typeof initialValue === "function" ? initialValue() : initialValue;
-    try {
-      window.localStorage.setItem(key, JSON.stringify(seeded));
-    } catch {
-    }
-    return seeded;
-  });
-  const valueRef = useRef(value);
-  valueRef.current = value;
+export function useActivityLog() {
+  const [entries, setEntries] = useState(() => activityEntries);
 
   useEffect(() => {
-    const sync = (event) => {
-      if (event.type === "storage" && event.key !== key) return;
-      if (event.type === ADMIN_EVENT && event.detail?.key !== key) return;
-      const next = readStore(key, undefined);
-      if (next !== undefined) {
-        valueRef.current = next;
-        setValue(next);
-      }
-    };
-    window.addEventListener("storage", sync);
-    window.addEventListener(ADMIN_EVENT, sync);
+    const listener = (nextEntries) => setEntries(nextEntries);
+    activityListeners.add(listener);
+    setEntries(activityEntries);
     return () => {
-      window.removeEventListener("storage", sync);
-      window.removeEventListener(ADMIN_EVENT, sync);
+      activityListeners.delete(listener);
     };
-  }, [key]);
+  }, []);
 
-  const update = useCallback(
-    (next) => {
-      const current = readStore(key, valueRef.current);
-      const resolved = typeof next === "function" ? next(current) : next;
-      valueRef.current = resolved;
-      writeStore(key, resolved);
-      setValue(resolved);
-    },
-    [key],
-  );
-
-  return [value, update];
+  return entries;
 }
 
 export const slugify = (value) =>
@@ -268,27 +175,6 @@ export const normalizeOrderStatus = (status) => {
 
 export const getProductImage = (product) =>
   product?.thumbnail || product?.images?.[0] || product?.image || "";
-
-export const DEFAULT_SETTINGS = {
-  storeName: "UOMO Archive",
-  supportEmail: "concierge@uomo-archive.com",
-  freeShippingThreshold: 150,
-  taxRate: 8.25,
-  maintenanceMode: false,
-  announcementEnabled: true,
-  announcementText: "Complimentary express delivery on orders over $150.",
-};
-
-export const appendActivity = (action, detail) => {
-  const current = readStore(ACTIVITY_KEY, []);
-  const entry = {
-    id: `ACT-${Date.now()}-${Math.floor(Math.random() * 9000) + 1000}`,
-    action,
-    detail,
-    time: new Date().toISOString(),
-  };
-  writeStore(ACTIVITY_KEY, [entry, ...(Array.isArray(current) ? current : [])].slice(0, 40));
-};
 
 export const getOrderCustomerName = (order) => {
   const customer = order?.customer;

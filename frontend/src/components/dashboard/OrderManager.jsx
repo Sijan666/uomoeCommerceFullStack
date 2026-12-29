@@ -372,7 +372,7 @@ const OrderManager = () => {
                 </div>
                 <div className="flex items-center gap-2 text-[#756F66] sm:justify-end">
                   <FiTruck className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{activeOrder.shipping || "Standard delivery"}</span>
+                  <span className="truncate">{activeOrder.shipping || "Delivery"}</span>
                 </div>
               </div>
             </div>

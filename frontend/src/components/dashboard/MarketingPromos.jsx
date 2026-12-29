@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  FiAlertTriangle,
   FiCheck,
   FiChevronDown,
   FiEdit2,
   FiMail,
   FiPlus,
+  FiRefreshCw,
   FiSearch,
   FiTag,
   FiTrash2,
@@ -19,22 +21,25 @@ import {
   Drawer,
   EmptyState,
   PageHeader,
+  ToggleSwitch,
   buttonStyles,
   inputClass,
   labelClass,
   selectClass,
   textareaClass,
 } from "./DashboardUi";
-import { fetchNewsletterSubscribers } from "../../services/adminApi";
 import {
-  EMPTY_FLASH_SALE,
-  FLASH_SALE_KEY,
-  appendActivity,
-  formatDate,
-  formatMoney,
-  relativeTime,
-  useStoredState,
-} from "./dashboardUtils";
+  createAdminCoupon,
+  deleteAdminCoupon,
+  fetchAdminCoupons,
+  fetchAdminSettings,
+  fetchNewsletterSubscribers,
+  updateAdminCoupon,
+  updateAdminCouponStatus,
+  updateAdminSettings,
+} from "../../services/adminApi";
+import { getErrorMessage } from "../../services/api";
+import { formatDate, formatMoney, relativeTime } from "./dashboardUtils";
 
 const EMPTY_PROMO = {
   code: "",
@@ -45,27 +50,21 @@ const EMPTY_PROMO = {
   active: true,
 };
 
-const ToggleSwitch = ({ checked, onChange, label }) => (
-  <Button
-    type="button"
-    role="switch"
-    aria-label={label}
-    aria-checked={checked}
-    onClick={onChange}
-    className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
-      checked
-        ? "justify-end border-[#171512] bg-[#171512]"
-        : "justify-start border-[#E6E1D8] bg-[#F7F5F2]"
-    }`}
-    btnText={
-      <span
-        className={`h-4 w-4 rounded-full transition-colors ${
-          checked ? "bg-white" : "bg-[#A29B91]"
-        }`}
-      />
-    }
-  />
-);
+const EMPTY_FLASH = {
+  enabled: false,
+  badge: "",
+  title: "",
+  message: "",
+  endsAt: "",
+};
+
+const flashFromSettings = (settings = {}) => ({
+  enabled: Boolean(settings.flashSaleEnabled),
+  badge: settings.flashSaleBadge || "",
+  title: settings.flashSaleTitle || "",
+  message: settings.flashSaleMessage || "",
+  endsAt: settings.flashSaleEndsAt || "",
+});
 
 const toDateTimeLocal = (value) => {
   if (!value) return "";
@@ -77,21 +76,95 @@ const toDateTimeLocal = (value) => {
 
 const MarketingPromos = () => {
   const [promos, setPromos] = useState([]);
-  const [flash, setFlash] = useStoredState(FLASH_SALE_KEY, () => ({ ...EMPTY_FLASH_SALE }));
+  const [couponsLoading, setCouponsLoading] = useState(true);
+  const [couponsError, setCouponsError] = useState("");
+  const [flash, setFlash] = useState({ ...EMPTY_FLASH });
+  const [flashLoading, setFlashLoading] = useState(true);
+  const [flashError, setFlashError] = useState("");
+  const [savingFlash, setSavingFlash] = useState(false);
   const [subscribers, setSubscribers] = useState([]);
+  const [subscribersError, setSubscribersError] = useState("");
   const [promoDrawerOpen, setPromoDrawerOpen] = useState(false);
   const [editingPromo, setEditingPromo] = useState(null);
   const [promoForm, setPromoForm] = useState(EMPTY_PROMO);
   const [promoErrors, setPromoErrors] = useState({});
+  const [promoSubmitError, setPromoSubmitError] = useState("");
+  const [submittingPromo, setSubmittingPromo] = useState(false);
+  const [pendingPromoId, setPendingPromoId] = useState("");
   const [deletePromo, setDeletePromo] = useState(null);
+  const [deletingPromo, setDeletingPromo] = useState(false);
   const [subscriberSearch, setSubscriberSearch] = useState("");
   const [notice, setNotice] = useState("");
+  const [actionError, setActionError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const [couponsResult, settingsResult, newsletterResult] = await Promise.allSettled([
+        fetchAdminCoupons(),
+        fetchAdminSettings(),
+        fetchNewsletterSubscribers(),
+      ]);
+      if (!active) return;
+
+      if (couponsResult.status === "fulfilled") {
+        setPromos(couponsResult.value.filter(Boolean));
+      } else {
+        setCouponsError(getErrorMessage(couponsResult.reason, "Unable to load promo codes."));
+      }
+      setCouponsLoading(false);
+
+      if (settingsResult.status === "fulfilled") {
+        setFlash(flashFromSettings(settingsResult.value));
+      } else {
+        setFlashError(getErrorMessage(settingsResult.reason, "Unable to load flash banner."));
+      }
+      setFlashLoading(false);
+
+      if (newsletterResult.status === "fulfilled") {
+        setSubscribers(newsletterResult.value);
+      } else {
+        setSubscribersError(
+          getErrorMessage(newsletterResult.reason, "Unable to load newsletter subscribers."),
+        );
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!notice) return undefined;
     const timer = window.setTimeout(() => setNotice(""), 3200);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  const reloadCoupons = async () => {
+    setCouponsLoading(true);
+    setCouponsError("");
+    try {
+      const data = await fetchAdminCoupons();
+      setPromos(data.filter(Boolean));
+    } catch (error) {
+      setCouponsError(getErrorMessage(error, "Unable to load promo codes."));
+    } finally {
+      setCouponsLoading(false);
+    }
+  };
+
+  const reloadFlash = async () => {
+    setFlashLoading(true);
+    setFlashError("");
+    try {
+      const settings = await fetchAdminSettings();
+      setFlash(flashFromSettings(settings));
+    } catch (error) {
+      setFlashError(getErrorMessage(error, "Unable to load flash banner."));
+    } finally {
+      setFlashLoading(false);
+    }
+  };
 
   const subscriberList = useMemo(() => {
     const source = Array.isArray(subscribers) ? subscribers : [];
@@ -120,12 +193,13 @@ const MarketingPromos = () => {
     return subscriberList.filter((subscriber) => subscriber.email.toLowerCase().includes(needle));
   }, [subscriberList, subscriberSearch]);
 
-  const activePromos = promos.filter((promo) => promo.active).length;
+  const activePromos = promos.filter((promo) => promo.status === "active").length;
 
   const openCreatePromo = () => {
     setEditingPromo(null);
     setPromoForm({ ...EMPTY_PROMO });
     setPromoErrors({});
+    setPromoSubmitError("");
     setPromoDrawerOpen(true);
   };
 
@@ -133,20 +207,23 @@ const MarketingPromos = () => {
     setEditingPromo(promo);
     setPromoForm({
       code: promo.code || "",
-      type: promo.type || "percent",
-      value: String(promo.value ?? ""),
-      minSpend: String(promo.minSpend ?? 0),
+      type: promo.couponType === "percent" ? "percent" : "fixed",
+      value: String(promo.couponAmount ?? ""),
+      minSpend: String(promo.minimumAmount ?? 0),
       expiry: promo.expiry || "",
-      active: Boolean(promo.active),
+      active: promo.status === "active",
     });
     setPromoErrors({});
+    setPromoSubmitError("");
     setPromoDrawerOpen(true);
   };
 
   const closePromoDrawer = () => {
+    if (submittingPromo) return;
     setPromoDrawerOpen(false);
     setEditingPromo(null);
     setPromoErrors({});
+    setPromoSubmitError("");
   };
 
   const updatePromoField = (field, value) => {
@@ -160,87 +237,151 @@ const MarketingPromos = () => {
     if (!code) nextErrors.code = "Promo code is required.";
     const duplicate = promos.some(
       (promo) =>
-        promo.code.toUpperCase() === code && (!editingPromo || promo.id !== editingPromo.id),
+        String(promo.code || "").toUpperCase() === code &&
+        (!editingPromo || promo.id !== editingPromo.id),
     );
     if (code && duplicate) nextErrors.code = "That promo code already exists.";
     const value = Number(promoForm.value);
     if (!Number.isFinite(value) || value <= 0) {
       nextErrors.value = "Enter a value greater than zero.";
-    } else if (promoForm.type === "percent" && value > 100) {
-      nextErrors.value = "Percentage cannot exceed 100.";
+    } else if (promoForm.type === "percent" && value >= 100) {
+      nextErrors.value = "Percentage must be less than 100.";
     }
     const minSpend = Number(promoForm.minSpend);
     if (!Number.isFinite(minSpend) || minSpend < 0) {
       nextErrors.minSpend = "Minimum spend must be zero or more.";
     }
-    if (!promoForm.expiry) nextErrors.expiry = "Choose an expiry date.";
+    if (promoForm.expiry) {
+      const expiryDate = new Date(`${promoForm.expiry}T23:59:59`);
+      if (Number.isNaN(expiryDate.getTime())) {
+        nextErrors.expiry = "Choose a valid expiry date.";
+      }
+    }
     return nextErrors;
   };
 
-  const handlePromoSubmit = (event) => {
+  const handlePromoSubmit = async (event) => {
     event.preventDefault();
     const nextErrors = validatePromo();
     setPromoErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    const values = {
+    const payload = {
       code: promoForm.code.trim().toUpperCase(),
-      type: promoForm.type,
-      value: Number(promoForm.value),
-      minSpend: Number(promoForm.minSpend) || 0,
-      expiry: promoForm.expiry,
-      active: Boolean(promoForm.active),
+      couponType: promoForm.type,
+      couponAmount: Number(promoForm.value),
+      minimumAmount: Number(promoForm.minSpend) || 0,
+      expiryDate: promoForm.expiry
+        ? new Date(`${promoForm.expiry}T23:59:59`).toISOString()
+        : null,
+      status: promoForm.active ? "active" : "deactive",
     };
 
-    if (editingPromo) {
+    setSubmittingPromo(true);
+    setPromoSubmitError("");
+    setActionError("");
+    try {
+      if (editingPromo) {
+        const updated = await updateAdminCoupon(editingPromo.id, payload);
+        setPromos((current) =>
+          current.map((promo) =>
+            promo.id === editingPromo.id ? { ...promo, ...updated, code: updated.code || payload.code } : promo,
+          ),
+        );
+        setNotice(`${updated.code || payload.code} updated.`);
+      } else {
+        const created = await createAdminCoupon(payload);
+        if (created?.id) {
+          setPromos((current) => [created, ...current]);
+        } else {
+          await reloadCoupons();
+        }
+        setNotice(`${created?.code || payload.code} created.`);
+      }
+      setPromoDrawerOpen(false);
+      setEditingPromo(null);
+      setPromoErrors({});
+    } catch (error) {
+      setPromoSubmitError(getErrorMessage(error, "Unable to save promo code."));
+    } finally {
+      setSubmittingPromo(false);
+    }
+  };
+
+  const togglePromoActive = async (promo) => {
+    const nextStatus = promo.status === "active" ? "deactive" : "active";
+    setPendingPromoId(promo.id);
+    setActionError("");
+    try {
+      const updated = await updateAdminCouponStatus(promo.id, nextStatus);
       setPromos((current) =>
-        current.map((promo) =>
-          promo.id === editingPromo.id ? { ...promo, ...values } : promo,
+        current.map((entry) =>
+          entry.id === promo.id
+            ? { ...entry, ...updated, status: updated.status || nextStatus }
+            : entry,
         ),
       );
-      appendActivity("Promo updated", `${values.code} was refined`);
-      setNotice(`${values.code} updated.`);
-    } else {
-      setPromos((current) => [
-        { id: `promo-${Date.now()}`, ...values, uses: 0 },
-        ...current,
-      ]);
-      appendActivity("Promo created", `${values.code} is ready for checkout`);
-      setNotice(`${values.code} created.`);
+      setNotice(`${promo.code} ${nextStatus === "active" ? "activated" : "paused"}.`);
+    } catch (error) {
+      setActionError(getErrorMessage(error, `Unable to update ${promo.code}.`));
+    } finally {
+      setPendingPromoId("");
     }
-    closePromoDrawer();
   };
 
-  const togglePromoActive = (promo) => {
-    const nextActive = !promo.active;
-    setPromos((current) =>
-      current.map((entry) => (entry.id === promo.id ? { ...entry, active: nextActive } : entry)),
-    );
-    appendActivity(
-      "Promo updated",
-      `${promo.code} ${nextActive ? "activated" : "paused"} for checkout`,
-    );
-    setNotice(`${promo.code} ${nextActive ? "activated" : "paused"}.`);
-  };
-
-  const confirmDeletePromo = () => {
-    if (!deletePromo) return;
-    setPromos((current) => current.filter((promo) => promo.id !== deletePromo.id));
-    appendActivity("Promo removed", `${deletePromo.code} is no longer available`);
-    setNotice(`${deletePromo.code} deleted.`);
-    setDeletePromo(null);
+  const confirmDeletePromo = async () => {
+    if (!deletePromo || deletingPromo) return;
+    setDeletingPromo(true);
+    setActionError("");
+    try {
+      await deleteAdminCoupon(deletePromo.id);
+      setPromos((current) => current.filter((promo) => promo.id !== deletePromo.id));
+      setNotice(`${deletePromo.code} deleted.`);
+      setDeletePromo(null);
+    } catch (error) {
+      setActionError(getErrorMessage(error, `Unable to delete ${deletePromo.code}.`));
+    } finally {
+      setDeletingPromo(false);
+    }
   };
 
   const updateFlash = (field, value) => {
     setFlash((current) => ({ ...current, [field]: value }));
+    if (flashError) setFlashError("");
+  };
+
+  const saveFlashSettings = async (nextFlash = flash, successMessage) => {
+    setSavingFlash(true);
+    setFlashError("");
+    setActionError("");
+    try {
+      const updated = await updateAdminSettings({
+        flashSaleEnabled: Boolean(nextFlash.enabled),
+        flashSaleBadge: nextFlash.badge || "",
+        flashSaleTitle: nextFlash.title || "",
+        flashSaleMessage: nextFlash.message || "",
+        flashSaleEndsAt: nextFlash.endsAt || null,
+      });
+      setFlash(flashFromSettings(updated));
+      setNotice(
+        successMessage ||
+          (nextFlash.enabled ? "Flash banner published." : "Flash banner saved as hidden."),
+      );
+    } catch (error) {
+      setFlashError(getErrorMessage(error, "Unable to save flash banner."));
+    } finally {
+      setSavingFlash(false);
+    }
   };
 
   const saveFlash = () => {
-    appendActivity(
-      "Flash sale updated",
-      `${flash.title || "Flash banner"} is ${flash.enabled ? "live" : "hidden"}`,
-    );
-    setNotice(flash.enabled ? "Flash banner published." : "Flash banner saved as hidden.");
+    saveFlashSettings(flash);
+  };
+
+  const clearFlash = () => {
+    const cleared = { ...EMPTY_FLASH };
+    setFlash(cleared);
+    saveFlashSettings(cleared, "Flash banner cleared.");
   };
 
   return (
@@ -276,6 +417,16 @@ const MarketingPromos = () => {
         >
           <FiCheck className="h-4 w-4 shrink-0" />
           <span className="break-words">{notice}</span>
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700"
+        >
+          <FiAlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="break-words">{actionError}</span>
         </div>
       ) : null}
 
@@ -354,6 +505,25 @@ const MarketingPromos = () => {
           </div>
         </div>
 
+        {flashError ? (
+          <div
+            role="alert"
+            className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <FiAlertTriangle className="h-4 w-4 shrink-0" />
+              <span className="break-words">{flashError}</span>
+            </span>
+            <Button
+              type="button"
+              onClick={reloadFlash}
+              disabled={flashLoading}
+              className={buttonStyles.secondary}
+              btnText="Retry"
+            />
+          </div>
+        ) : null}
+
         <div className="mt-5 grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-2">
           <div className="min-w-0">
             <div className="overflow-hidden rounded-2xl bg-[#171512] p-5 text-white">
@@ -381,7 +551,8 @@ const MarketingPromos = () => {
               </div>
             </div>
             <p className="mt-2 text-[10px] leading-relaxed text-[#A29B91]">
-              Preview reflects the live banner copy. Changes persist locally as you type.
+              Preview reflects the banner copy. Click Save banner to publish changes to the
+              storefront.
             </p>
           </div>
 
@@ -446,15 +617,14 @@ const MarketingPromos = () => {
               <Button
                 type="button"
                 onClick={saveFlash}
+                disabled={savingFlash || flashLoading}
                 className={buttonStyles.primary}
-                btnText="Save banner"
+                btnText={savingFlash ? "Saving..." : "Save banner"}
               />
               <Button
                 type="button"
-                onClick={() => {
-                  setFlash({ ...EMPTY_FLASH_SALE });
-                  setNotice("Flash banner cleared.");
-                }}
+                onClick={clearFlash}
+                disabled={savingFlash || flashLoading}
                 className={buttonStyles.secondary}
                 btnText="Clear banner"
               />
@@ -471,18 +641,50 @@ const MarketingPromos = () => {
             </p>
             <h2 className="mt-1.5 text-base font-semibold text-[#171512]">Promo codes</h2>
           </div>
-          <Button
-            type="button"
-            onClick={openCreatePromo}
-            className={buttonStyles.secondary}
-            btnText={
-              <>
-                <FiPlus className="h-4 w-4" />
-                Add promo
-              </>
-            }
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              onClick={reloadCoupons}
+              disabled={couponsLoading}
+              className={buttonStyles.secondary}
+              btnText={
+                <>
+                  <FiRefreshCw className={`h-4 w-4 ${couponsLoading ? "animate-spin" : ""}`} />
+                  Refresh
+                </>
+              }
+            />
+            <Button
+              type="button"
+              onClick={openCreatePromo}
+              className={buttonStyles.secondary}
+              btnText={
+                <>
+                  <FiPlus className="h-4 w-4" />
+                  Add promo
+                </>
+              }
+            />
+          </div>
         </div>
+
+        {couponsError ? (
+          <div
+            role="alert"
+            className="mx-4 mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700 sm:mx-5"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <FiAlertTriangle className="h-4 w-4 shrink-0" />
+              <span className="break-words">{couponsError}</span>
+            </span>
+            <Button
+              type="button"
+              onClick={reloadCoupons}
+              className={buttonStyles.secondary}
+              btnText="Retry"
+            />
+          </div>
+        ) : null}
 
         <div className="w-full overflow-x-auto">
           <table className="w-full min-w-[760px] border-collapse text-left">
@@ -498,10 +700,17 @@ const MarketingPromos = () => {
               </tr>
             </thead>
             <tbody>
-              {promos.length ? (
+              {couponsLoading && !promos.length ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-10 text-center text-xs text-[#756F66]">
+                    Loading promo codes...
+                  </td>
+                </tr>
+              ) : promos.length ? (
                 promos.map((promo) => {
                   const isExpired =
                     promo.expiry && new Date(`${promo.expiry}T23:59:59`).getTime() < Date.now();
+                  const isPending = pendingPromoId === promo.id;
                   return (
                     <tr
                       key={promo.id}
@@ -513,13 +722,13 @@ const MarketingPromos = () => {
                         </span>
                       </td>
                       <td className="whitespace-nowrap py-3 pr-4 font-medium text-[#171512]">
-                        {promo.type === "percent"
-                          ? `${Number(promo.value)}% off`
-                          : `${formatMoney(promo.value)} off`}
+                        {promo.couponType === "percent"
+                          ? `${Number(promo.couponAmount)}% off`
+                          : `${formatMoney(promo.couponAmount)} off`}
                       </td>
                       <td className="whitespace-nowrap py-3 pr-4 text-[#756F66]">
-                        {Number(promo.minSpend) > 0
-                          ? formatMoney(promo.minSpend)
+                        {Number(promo.minimumAmount) > 0
+                          ? formatMoney(promo.minimumAmount)
                           : "No minimum"}
                       </td>
                       <td className="whitespace-nowrap py-3 pr-4">
@@ -533,13 +742,15 @@ const MarketingPromos = () => {
                         ) : null}
                       </td>
                       <td className="whitespace-nowrap py-3 pr-4 text-[#756F66]">
-                        {Number(promo.uses) || 0}
+                        {Array.isArray(promo.redeemCustomers) ? promo.redeemCustomers.length : 0}
                       </td>
                       <td className="whitespace-nowrap py-3 pr-4">
                         <ToggleSwitch
-                          checked={Boolean(promo.active)}
+                          checked={promo.status === "active"}
                           label={`Toggle ${promo.code}`}
-                          onChange={() => togglePromoActive(promo)}
+                          onChange={() => {
+                            if (!isPending) togglePromoActive(promo);
+                          }}
                         />
                       </td>
                       <td className="whitespace-nowrap py-3 pr-4 text-right">
@@ -618,6 +829,16 @@ const MarketingPromos = () => {
           </div>
         </div>
 
+        {subscribersError ? (
+          <div
+            role="alert"
+            className="mt-4 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700"
+          >
+            <FiAlertTriangle className="h-4 w-4 shrink-0" />
+            <span className="break-words">{subscribersError}</span>
+          </div>
+        ) : null}
+
         {filteredSubscribers.length ? (
           <div className="mt-4 grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
             {filteredSubscribers.map((subscriber) => (
@@ -639,7 +860,7 @@ const MarketingPromos = () => {
               </div>
             ))}
           </div>
-        ) : (
+        ) : subscribersError ? null : (
           <div className="mt-4">
             <EmptyState
               icon={FiUsers}
@@ -676,6 +897,16 @@ const MarketingPromos = () => {
         widthClass="sm:max-w-lg"
       >
         <form onSubmit={handlePromoSubmit} noValidate className="flex min-w-0 flex-col gap-4">
+          {promoSubmitError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs font-medium text-red-700"
+            >
+              <FiAlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="break-words">{promoSubmitError}</span>
+            </div>
+          ) : null}
+
           <div className="min-w-0">
             <label htmlFor="promo-code" className={labelClass}>
               Promo code
@@ -789,13 +1020,21 @@ const MarketingPromos = () => {
             <Button
               type="button"
               onClick={closePromoDrawer}
+              disabled={submittingPromo}
               className={`${buttonStyles.secondary} w-full min-[420px]:w-auto`}
               btnText="Cancel"
             />
             <Button
               type="submit"
+              disabled={submittingPromo}
               className={`${buttonStyles.primary} w-full min-[420px]:w-auto`}
-              btnText={editingPromo ? "Save promo" : "Create promo"}
+              btnText={
+                submittingPromo
+                  ? "Saving..."
+                  : editingPromo
+                    ? "Save promo"
+                    : "Create promo"
+              }
             />
           </div>
         </form>
@@ -809,10 +1048,12 @@ const MarketingPromos = () => {
             ? `${deletePromo.code} will stop working at checkout and be removed from this campaign list.`
             : ""
         }
-        confirmLabel="Delete promo"
+        confirmLabel={deletingPromo ? "Deleting..." : "Delete promo"}
         cancelLabel="Keep promo"
         onConfirm={confirmDeletePromo}
-        onClose={() => setDeletePromo(null)}
+        onClose={() => {
+          if (!deletingPromo) setDeletePromo(null);
+        }}
       />
     </div>
   );

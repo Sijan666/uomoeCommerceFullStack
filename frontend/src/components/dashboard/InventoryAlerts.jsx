@@ -22,13 +22,8 @@ import {
   inputClass,
   labelClass,
 } from "./DashboardUi";
-import {
-  appendActivity,
-  formatMoney,
-  getProductImage,
-  fetchLowStockProducts,
-} from "./dashboardUtils";
-import { fetchLowStockProducts as adminFetchLowStock } from "../../services/adminApi";
+import { appendActivity, formatMoney, getProductImage } from "./dashboardUtils";
+import { getErrorMessage } from "../../services/api";
 
 const LOW_STOCK_THRESHOLD = 5;
 
@@ -40,30 +35,14 @@ const InventoryAlerts = ({ onNavigate }) => {
   const [restockAmount, setRestockAmount] = useState("15");
   const [restockError, setRestockError] = useState("");
   const [notice, setNotice] = useState("");
-  const [lowStockError, setLowStockError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [pendingRestockId, setPendingRestockId] = useState("");
 
   useEffect(() => {
     if (!notice) return undefined;
     const timer = window.setTimeout(() => setNotice(""), 3200);
     return () => window.clearTimeout(timer);
   }, [notice]);
-
-
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      if (!active) return;
-      try {
-        const data = await adminFetchLowStock(LOW_STOCK_THRESHOLD);
-        if (!active) return;
-        setLowStockError("");
-      } catch (e) {
-        if (!active) return;
-        setLowStockError(e?.message || "Unable to load low-stock data.");
-      }
-    })();
-    return () => { active = false };
-  }, []);
 
   const alerts = useMemo(
     () =>
@@ -112,15 +91,32 @@ const InventoryAlerts = ({ onNavigate }) => {
     [products],
   );
 
-  const restockProduct = (product, amount) => {
+  const restockProduct = async (product, amount) => {
+    if (pendingRestockId) return false;
     const current = products.find((entry) => String(entry.id) === String(product.id)) || product;
     const nextStock = Math.max(0, Math.floor(Number(current.stock) || 0) + amount);
-    adminUpdateProduct(current.id, { stock: nextStock });
-    appendActivity(
-      "Inventory restocked",
-      `${current.title} +${amount} units (now ${nextStock} on hand)`,
-    );
-    setNotice(`${current.title} restocked with +${amount} units.`);
+    setPendingRestockId(String(current.id));
+    setActionError("");
+    try {
+      const updated = await adminUpdateProduct(current.id, { stock: nextStock });
+      const finalStock = Number(updated?.stock);
+      const resolvedStock = Number.isFinite(finalStock) ? finalStock : nextStock;
+      appendActivity(
+        "Inventory restocked",
+        `${current.title} +${amount} units (now ${resolvedStock} on hand)`,
+      );
+      setNotice(
+        `${current.title} restocked with +${amount} units (now ${resolvedStock} on hand).`,
+      );
+      return true;
+    } catch (error) {
+      setActionError(
+        getErrorMessage(error, `Unable to restock "${current.title}". Please try again.`),
+      );
+      return false;
+    } finally {
+      setPendingRestockId("");
+    }
   };
 
   const openRestock = (product) => {
@@ -134,16 +130,16 @@ const InventoryAlerts = ({ onNavigate }) => {
     setRestockError("");
   };
 
-  const handleCustomRestock = (event) => {
+  const handleCustomRestock = async (event) => {
     event.preventDefault();
-    if (!restockTarget) return;
+    if (!restockTarget || pendingRestockId) return;
     const amount = Number(restockAmount);
     if (!Number.isFinite(amount) || amount < 1 || Math.floor(amount) !== amount) {
       setRestockError("Enter a whole number of units greater than zero.");
       return;
     }
-    restockProduct(restockTarget, amount);
-    closeRestock();
+    const succeeded = await restockProduct(restockTarget, amount);
+    if (succeeded) closeRestock();
   };
 
   const currentRestockStock = restockTarget
@@ -174,23 +170,23 @@ const InventoryAlerts = ({ onNavigate }) => {
         }
       />
 
-      {notice || lowStockError ? (
+      {notice ? (
         <div
           role="status"
-          className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-[10px]"
+          className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 text-xs font-medium text-emerald-800"
         >
-          {notice && (
-            <span className="flex items-center gap-1.5">
-              <FiCheck className="h-3.5 w-3.5 shrink-0" />
-              <span className="break-words">{notice}</span>
-            </span>
-          )}
-          {lowStockError && (
-            <span className="flex items-center gap-1.5">
-              <FiAlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{lowStockError}</span>
-            </span>
-          )}
+          <FiCheck className="h-4 w-4 shrink-0" />
+          <span className="break-words">{notice}</span>
+        </div>
+      ) : null}
+
+      {actionError ? (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700"
+        >
+          <FiAlertTriangle className="h-4 w-4 shrink-0" />
+          <span className="break-words">{actionError}</span>
         </div>
       ) : null}
 
@@ -372,9 +368,10 @@ const InventoryAlerts = ({ onNavigate }) => {
                         <div className="inline-flex items-center justify-end gap-1.5">
                           <Button
                             type="button"
+                            disabled={Boolean(pendingRestockId)}
                             aria-label={`Add 10 units to ${product.title}`}
                             onClick={() => restockProduct(product, 10)}
-                            className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-[#E6E1D8] bg-white px-2.5 text-[10px] font-semibold text-[#171512] transition-colors hover:border-[#171512] hover:bg-[#F7F5F2]"
+                            className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-[#E6E1D8] bg-white px-2.5 text-[10px] font-semibold text-[#171512] transition-colors hover:border-[#171512] hover:bg-[#F7F5F2] disabled:cursor-not-allowed disabled:opacity-50"
                             btnText={
                               <>
                                 <FiPlus className="h-3 w-3" />
@@ -384,9 +381,10 @@ const InventoryAlerts = ({ onNavigate }) => {
                           />
                           <Button
                             type="button"
+                            disabled={Boolean(pendingRestockId)}
                             aria-label={`Add 25 units to ${product.title}`}
                             onClick={() => restockProduct(product, 25)}
-                            className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-[#E6E1D8] bg-white px-2.5 text-[10px] font-semibold text-[#171512] transition-colors hover:border-[#171512] hover:bg-[#F7F5F2]"
+                            className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-[#E6E1D8] bg-white px-2.5 text-[10px] font-semibold text-[#171512] transition-colors hover:border-[#171512] hover:bg-[#F7F5F2] disabled:cursor-not-allowed disabled:opacity-50"
                             btnText={
                               <>
                                 <FiPlus className="h-3 w-3" />
@@ -396,9 +394,10 @@ const InventoryAlerts = ({ onNavigate }) => {
                           />
                           <Button
                             type="button"
+                            disabled={Boolean(pendingRestockId)}
                             aria-label={`Custom restock for ${product.title}`}
                             onClick={() => openRestock(product)}
-                            className="inline-flex h-8 items-center justify-center rounded-lg bg-[#171512] px-3 text-[10px] font-semibold uppercase tracking-[0.1em] text-white transition-colors hover:bg-[#C32929]"
+                            className="inline-flex h-8 items-center justify-center rounded-lg bg-[#171512] px-3 text-[10px] font-semibold uppercase tracking-[0.1em] text-white transition-colors hover:bg-[#C32929] disabled:cursor-not-allowed disabled:opacity-50"
                             btnText="Custom"
                           />
                         </div>
@@ -532,13 +531,15 @@ const InventoryAlerts = ({ onNavigate }) => {
               <Button
                 type="button"
                 onClick={closeRestock}
+                disabled={Boolean(pendingRestockId)}
                 className={`${buttonStyles.secondary} w-full min-[420px]:w-auto`}
                 btnText="Cancel"
               />
               <Button
                 type="submit"
+                disabled={Boolean(pendingRestockId)}
                 className={`${buttonStyles.primary} w-full min-[420px]:w-auto`}
-                btnText="Add stock"
+                btnText={pendingRestockId ? "Restocking..." : "Add stock"}
               />
             </div>
           </form>

@@ -1,10 +1,12 @@
 import { useMemo, useState, useEffect } from "react";
 import {
+  FiAlertTriangle,
   FiAward,
   FiCalendar,
   FiMail,
   FiMapPin,
   FiPhone,
+  FiRefreshCw,
   FiSearch,
   FiShoppingBag,
   FiUsers,
@@ -20,8 +22,17 @@ import {
   buttonStyles,
   inputClass,
 } from "./DashboardUi";
-import { formatDate, formatMoney, getOrderCustomerEmail, getOrderCustomerName, getOrderItemQuantity, normalizeOrderStatus, relativeTime } from "./dashboardUtils";
+import {
+  formatDate,
+  formatMoney,
+  getOrderCustomerEmail,
+  getOrderCustomerName,
+  getOrderItemQuantity,
+  normalizeOrderStatus,
+  relativeTime,
+} from "./dashboardUtils";
 import { fetchUsers } from "../../services/adminApi";
+import { getErrorMessage } from "../../services/api";
 
 const STATUS_TONES = {
   Pending: "warning",
@@ -182,25 +193,39 @@ const CustomerManager = ({ onNavigate }) => {
   const [accountsLoading, setAccountsLoading] = useState(true);
   const [accountsError, setAccountsError] = useState("");
 
+  const loadAccounts = async () => {
+    setAccountsLoading(true);
+    setAccountsError("");
+    try {
+      const data = await fetchUsers();
+      setAccounts(Array.isArray(data) ? data : []);
+    } catch (error) {
+      setAccountsError(getErrorMessage(error, "Unable to load customer accounts."));
+    } finally {
+      setAccountsLoading(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     (async () => {
-      if (!active) return;
       try {
         const data = await fetchUsers();
         if (!active) return;
-        setAccounts(data);
-        setAccountsLoading(false);
-      } catch (e) {
+        setAccounts(Array.isArray(data) ? data : []);
+      } catch (error) {
         if (!active) return;
-        setAccountsError(e?.message || "Unable to load customers.");
-        setAccountsLoading(false);
+        setAccountsError(getErrorMessage(error, "Unable to load customer accounts."));
+      } finally {
+        if (active) setAccountsLoading(false);
       }
     })();
-    return () => { active = false };
+    return () => {
+      active = false;
+    };
   }, []);
 
-  const customers = useMemo(() => buildCustomers(orders, accounts), [orders]);
+  const customers = useMemo(() => buildCustomers(orders, accounts), [orders, accounts]);
 
   const tagCounts = useMemo(() => {
     const counts = { all: customers.length, VIP: 0, Active: 0, New: 0 };
@@ -252,6 +277,32 @@ const CustomerManager = ({ onNavigate }) => {
           </>
         }
       />
+
+      {accountsError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs font-medium text-red-700"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <FiAlertTriangle className="h-4 w-4 shrink-0" />
+            <span className="break-words">
+              {accountsError} Order-derived profiles are still shown below.
+            </span>
+          </span>
+          <Button
+            type="button"
+            onClick={loadAccounts}
+            disabled={accountsLoading}
+            className={buttonStyles.secondary}
+            btnText={
+              <>
+                <FiRefreshCw className={`h-4 w-4 ${accountsLoading ? "animate-spin" : ""}`} />
+                Retry
+              </>
+            }
+          />
+        </div>
+      ) : null}
 
       <Card className="min-w-0">
         <div className="border-b border-[#E6E1D8] p-3.5 sm:p-4">

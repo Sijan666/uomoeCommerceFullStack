@@ -21,7 +21,6 @@ import {
   buttonStyles,
 } from "./DashboardUi";
 import {
-  ACTIVITY_KEY,
   ORDER_STATUSES,
   appendActivity,
   formatMoney,
@@ -31,7 +30,7 @@ import {
   getProductImage,
   normalizeOrderStatus,
   relativeTime,
-  useStoredState,
+  useActivityLog,
 } from "./dashboardUtils";
 
 const STATUS_META = {
@@ -54,7 +53,7 @@ const chartBottom = 20;
 
 const DashboardOverview = ({ onNavigate, onAddProduct }) => {
   const { products, orders } = useShop();
-  const [activities] = useStoredState(ACTIVITY_KEY, []);
+  const activities = useActivityLog();
   const [chartMode, setChartMode] = useState("weekly");
   const [hoveredIndex, setHoveredIndex] = useState(null);
   const rawGradientId = useId();
