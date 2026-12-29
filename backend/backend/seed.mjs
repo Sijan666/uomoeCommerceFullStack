@@ -3,6 +3,11 @@ import dotenv from 'dotenv';
 import bcrypt from 'bcrypt';
 dotenv.config();
 
+if (!process.env.SEED_ADMIN_PASSWORD) {
+  console.error('[ERROR] SEED_ADMIN_PASSWORD is required to seed the admin account.');
+  process.exit(1);
+}
+
 // --- 1️⃣  MongoDB connection – exact same URI as backend/config/mongoDb ---
 const username = process.env.MONGODB_USERNAME;
 const password = process.env.MONGODB_PASSWORD;
@@ -30,7 +35,7 @@ mongoose.models.StoreSettings = storeSettingsMod.default;
 // --- 3. Seed helpers (idempotent) ---
 async function seedAdminVendorCustomer() {
   // Hash password using the same bcrypt salt rounds as auth registration
-  const password = 'Rsijan9000@';
+  const password = process.env.SEED_ADMIN_PASSWORD;
   const hashPassword = await bcrypt.hash(password, 10);
 
   // Remove any lingering old admin account
