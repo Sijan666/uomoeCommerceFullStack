@@ -2,15 +2,37 @@ const mongoose = require('mongoose')
 const Coupon = require('../models/couponSchema')
 const Cart = require('../models/cartSchema')
 const { getCartSummary, roundMoney } = require('../utils/cartPricing')
+const {
+    calculateCouponDiscount,
+    isCouponExpired,
+    isCouponUsageExhausted
+} = require('../utils/couponPricing')
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination')
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const parseUsageLimitInput = (rawValue) => {
+    if (rawValue === undefined) return { provided: false, value: null }
+    if (rawValue === null || rawValue === "") return { provided: true, value: null }
+
+    const parsed = Number(rawValue)
+    if (!Number.isInteger(parsed) || parsed < 0) {
+        return { provided: true, value: NaN }
+    }
+
+    return { provided: true, value: parsed }
+}
 
 // create coupon
 const createCoupon = async (req, res) => {
     try {
         const { couponType, couponAmount, minimumAmount, status, expiryDate } = req.body
-        const owner = req.user ? req.user._id : null
+        const owner = req.user && req.user._id ? req.user._id : null
         const code = String(req.body.code || "").trim().toUpperCase()
+        const rawUsageLimit = req.body.usageLimit !== undefined
+            ? req.body.usageLimit
+            : (req.body.maxUsage !== undefined ? req.body.maxUsage : req.body.maxUses)
+        const usageLimitInput = parseUsageLimitInput(rawUsageLimit)
 
         if (!code || !couponType || couponAmount === undefined || couponAmount === "" || !owner) {
             return res.status(400).json({
@@ -56,6 +78,13 @@ const createCoupon = async (req, res) => {
             })
         }
 
+        if (usageLimitInput.provided && Number.isNaN(usageLimitInput.value)) {
+            return res.status(400).json({
+                success: false,
+                message: "Coupon usage limit must be a non-negative integer"
+            })
+        }
+
         let parsedExpiryDate = null
         if (expiryDate !== undefined && expiryDate !== null && expiryDate !== "") {
             parsedExpiryDate = new Date(expiryDate)
@@ -67,7 +96,9 @@ const createCoupon = async (req, res) => {
             }
         }
 
-        const existingCoupon = await Coupon.findOne({ code })
+        const existingCoupon = await Coupon.findOne({
+            code: new RegExp(`^${escapeRegex(code)}$`, "i")
+        })
 
         if (existingCoupon) {
             return res.status(400).json({
@@ -82,6 +113,8 @@ const createCoupon = async (req, res) => {
             couponAmount: amount,
             minimumAmount: minimumAmount !== undefined && minimumAmount !== "" ? Number(minimumAmount) : 0,
             expiryDate: parsedExpiryDate,
+            usageLimit: usageLimitInput.provided ? usageLimitInput.value : null,
+            usageCount: 0,
             status: status || "active",
             owner
         }).save()
@@ -113,7 +146,9 @@ const validateCoupon = async (req, res) => {
             })
         }
 
-        const existingCoupon = await Coupon.findOne({ code: rawCode })
+        const existingCoupon = await Coupon.findOne({
+            code: new RegExp(`^${escapeRegex(rawCode)}$`, "i")
+        })
 
         if (!existingCoupon) {
             return res.status(404).json({
@@ -122,17 +157,24 @@ const validateCoupon = async (req, res) => {
             })
         }
 
-        if (existingCoupon.status !== "active") {
+        if (String(existingCoupon.status || "").toLowerCase() !== "active") {
             return res.status(400).json({
                 success: false,
                 message: "Coupon is inactive"
             })
         }
 
-        if (existingCoupon.expiryDate && new Date(existingCoupon.expiryDate).getTime() < Date.now()) {
+        if (isCouponExpired(existingCoupon)) {
             return res.status(400).json({
                 success: false,
                 message: "Coupon has expired"
+            })
+        }
+
+        if (isCouponUsageExhausted(existingCoupon)) {
+            return res.status(400).json({
+                success: false,
+                message: "Coupon has reached its usage limit"
             })
         }
 
@@ -157,18 +199,27 @@ const validateCoupon = async (req, res) => {
             })
         }
 
-        if (summary.subtotal < existingCoupon.minimumAmount) {
+        const couponResult = await calculateCouponDiscount({
+            carts,
+            coupon: existingCoupon,
+            subtotal: summary.subtotal,
+        })
+
+        if (couponResult.eligibleSubtotal <= 0 || couponResult.discount <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Coupon is not applicable to items in your cart"
+            })
+        }
+
+        if (couponResult.eligibleSubtotal < existingCoupon.minimumAmount) {
             return res.status(400).json({
                 success: false,
                 message: `Please add at least ${existingCoupon.minimumAmount} taka to use this coupon.`
             })
         }
 
-        let discount = existingCoupon.couponType === "percent"
-            ? (summary.subtotal * existingCoupon.couponAmount) / 100
-            : existingCoupon.couponAmount
-
-        discount = roundMoney(Math.min(discount, summary.subtotal))
+        const discount = couponResult.discount
         const total = roundMoney(Math.max(0, summary.subtotal - discount))
 
         return res.status(200).json({
@@ -209,12 +260,22 @@ const getAllCoupons = async (req, res) => {
             filter.status = status
         }
 
-        const coupons = await Coupon.find(filter).populate("owner", "fullName email").sort({ createdAt: -1 })
+        const { page, limit, skip } = parsePagination(req.query)
+        const [total, coupons] = await Promise.all([
+            Coupon.countDocuments(filter),
+            Coupon.find(filter)
+                .populate("owner", "fullName email")
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
 
         return res.status(200).json({
             success: true,
             message: "Coupons fetched successfully",
             count: coupons.length,
+            ...buildPaginationMeta(total, page, limit),
             data: coupons
         })
     } catch (error) {
@@ -248,6 +309,17 @@ const updateCoupon = async (req, res) => {
         }
 
         const { code, couponType, couponAmount, minimumAmount, status, expiryDate } = req.body
+        const rawUsageLimit = req.body.usageLimit !== undefined
+            ? req.body.usageLimit
+            : (req.body.maxUsage !== undefined ? req.body.maxUsage : req.body.maxUses)
+        const usageLimitInput = parseUsageLimitInput(rawUsageLimit)
+
+        if (usageLimitInput.provided && Number.isNaN(usageLimitInput.value)) {
+            return res.status(400).json({
+                success: false,
+                message: "Coupon usage limit must be a non-negative integer"
+            })
+        }
 
         if (code !== undefined) {
             const normalizedCode = String(code).trim().toUpperCase()
@@ -258,7 +330,7 @@ const updateCoupon = async (req, res) => {
                 })
             }
             const duplicateCoupon = await Coupon.findOne({
-                code: normalizedCode,
+                code: new RegExp(`^${escapeRegex(normalizedCode)}$`, "i"),
                 _id: { $ne: id }
             })
             if (duplicateCoupon) {
@@ -328,6 +400,10 @@ const updateCoupon = async (req, res) => {
                 }
                 existingCoupon.expiryDate = parsedExpiryDate
             }
+        }
+
+        if (usageLimitInput.provided) {
+            existingCoupon.usageLimit = usageLimitInput.value
         }
 
         if (status !== undefined) {

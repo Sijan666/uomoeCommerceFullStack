@@ -2,6 +2,29 @@ const mongoose = require('mongoose')
 const Wishlist = require('../models/wishlistSchema')
 const Product = require('../models/productSchema')
 
+const isDuplicateKeyError = (error) => Boolean(error && error.code === 11000)
+
+const addProductToWishlistWithRetry = async (userId, productId) => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            return await Wishlist.findOneAndUpdate(
+                { user: userId },
+                { $addToSet: { products: productId } },
+                { new: true, upsert: true, setDefaultsOnInsert: true }
+            )
+                .populate('products')
+                .lean()
+        } catch (error) {
+            if (isDuplicateKeyError(error) && attempt === 0) {
+                continue
+            }
+            throw error
+        }
+    }
+
+    return null
+}
+
 // add to wishlist
 const addToWishlistController = async (req, res) => {
     try {
@@ -30,30 +53,16 @@ const addToWishlistController = async (req, res) => {
             })
         }
 
-        // Run product existence check and wishlist upsert concurrently.
-        const [existingProduct, wishlist] = await Promise.all([
-            Product.findById(productId).select("_id").lean(),
-            Wishlist.findOneAndUpdate(
-                { user: userId },
-                { $addToSet: { products: productId } },
-                { new: true, upsert: true, setDefaultsOnInsert: true }
-            )
-                .populate('products')
-                .lean()
-        ])
+        const existingProduct = await Product.findById(productId).select("_id").lean()
 
         if (!existingProduct) {
-            // Clean up the optimistic upsert so missing products are never saved.
-            await Wishlist.updateOne(
-                { user: userId },
-                { $pull: { products: productId } }
-            )
             return res.status(404).json({
                 success: false,
                 message: "Product not found"
             })
         }
 
+        const wishlist = await addProductToWishlistWithRetry(userId, productId)
         const products = Array.isArray(wishlist?.products) ? wishlist.products : []
 
         return res.status(200).json({

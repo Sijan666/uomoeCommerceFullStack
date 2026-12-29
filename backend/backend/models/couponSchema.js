@@ -24,6 +24,20 @@ const couponSchema = new Schema({
         type: Date,
         default: null
     },
+    expiresAt: {
+        type: Date,
+        default: null
+    },
+    usageLimit: {
+        type: Number,
+        default: null,
+        min: 0
+    },
+    usageCount: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
     status: {
         type: String,
         enum: ['active', 'deactive'],

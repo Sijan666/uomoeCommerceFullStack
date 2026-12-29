@@ -3,6 +3,64 @@ const Product = require('../models/productSchema');
 const Cart = require('../models/cartSchema');
 const { getCartSummary } = require('../utils/cartPricing');
 
+const normalizeVariantValue = (options = [], requestedValue = "") => {
+    const requested = String(requestedValue || "").trim();
+    if (!requested) return "";
+
+    const match = (Array.isArray(options) ? options : []).find(
+        (option) => String(option || "").trim().toLowerCase() === requested.toLowerCase()
+    );
+
+    return match === undefined ? null : String(match).trim();
+};
+
+const isDuplicateKeyError = (error) => Boolean(error && error.code === 11000);
+
+const addCartItemWithRetry = async ({ userId, productId, size, color, requestedQuantity, stock }) => {
+    const key = { owner: userId, productId, size, color };
+    const availableStock = Number(stock) || 0;
+
+    if (requestedQuantity > availableStock) {
+        const existing = await Cart.findOne(key).select("_id").lean();
+        return { status: "insufficient_stock", existed: Boolean(existing) };
+    }
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            const updated = await Cart.findOneAndUpdate(
+                { ...key, quantity: { $lte: availableStock - requestedQuantity } },
+                { $inc: { quantity: requestedQuantity } },
+                { new: true }
+            ).lean();
+
+            if (updated) {
+                return { status: "updated", item: updated };
+            }
+
+            const existing = await Cart.findOne(key).select("_id").lean();
+            if (existing) {
+                return { status: "insufficient_stock", existed: true };
+            }
+
+            const created = await Cart.create({
+                ...key,
+                quantity: requestedQuantity
+            });
+            return {
+                status: "created",
+                item: typeof created.toObject === "function" ? created.toObject() : created
+            };
+        } catch (error) {
+            if (isDuplicateKeyError(error) && attempt === 0) {
+                continue;
+            }
+            throw error;
+        }
+    }
+
+    return { status: "insufficient_stock", existed: true };
+};
+
 const getCartPayload = async (userId) => {
     const carts = await Cart.find({ owner: userId }).populate("productId").lean();
 
@@ -43,10 +101,9 @@ const createCart = async (req, res) => {
 
         const requestedQuantity = Math.max(1, Math.floor(Number(quantity) || 1));
 
-        const [existingProduct, existingCart] = await Promise.all([
-            Product.findById(productId).select("_id stock").lean(),
-            Cart.findOne({ productId, owner: userId }),
-        ]);
+        const existingProduct = await Product.findById(productId)
+            .select("_id stock sizes colors")
+            .lean();
 
         if (!existingProduct) {
             return res.status(404).json({
@@ -55,53 +112,55 @@ const createCart = async (req, res) => {
             });
         }
 
-        if (existingCart) {
-            let total = existingCart.quantity + requestedQuantity;
+        const requestedSize = String(req.body.size || "").trim();
+        const requestedColor = String(req.body.color || "").trim();
+        const size = normalizeVariantValue(existingProduct.sizes, requestedSize);
+        const color = normalizeVariantValue(existingProduct.colors, requestedColor);
 
-            if (total > existingProduct.stock) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Requested quantity exceeds available stock"
-                });
-            }
-
-            // save updated cart quantity
-            existingCart.quantity = total;
-            await existingCart.save();
-
-            const payload = await getCartPayload(userId);
-
-            return res.status(200).json({
-                success: true,
-                message: "Cart item quantity updated successfully",
-                count: payload.count,
-                summary: payload.summary,
-                data: payload.items
-            });
-        }
-
-        if (existingProduct.stock >= requestedQuantity) {
-            await new Cart({
-                productId,
-                quantity: requestedQuantity,
-                owner: userId
-            }).save();
-
-            const payload = await getCartPayload(userId);
-
-            return res.status(201).json({
-                success: true,
-                message: "Product added to cart successfully",
-                count: payload.count,
-                summary: payload.summary,
-                data: payload.items
-            });
-        } else {
+        if (size === null) {
             return res.status(400).json({
                 success: false,
-                message: "Product is currently out of stock"
+                message: "Selected size is not available for this product"
             });
         }
+
+        if (color === null) {
+            return res.status(400).json({
+                success: false,
+                message: "Selected color is not available for this product"
+            });
+        }
+
+        const result = await addCartItemWithRetry({
+            userId,
+            productId,
+            size,
+            color,
+            requestedQuantity,
+            stock: existingProduct.stock
+        });
+
+        if (result.status === "insufficient_stock") {
+            return res.status(400).json({
+                success: false,
+                message: result.existed
+                    ? "Requested quantity exceeds available stock"
+                    : "Product is currently out of stock"
+            });
+        }
+
+        const payload = await getCartPayload(userId);
+        const wasCreated = result.status === "created";
+
+        return res.status(wasCreated ? 201 : 200).json({
+            success: true,
+            message: wasCreated
+                ? "Product added to cart successfully"
+                : "Cart item quantity updated successfully",
+            count: payload.count,
+            summary: payload.summary,
+            data: payload.items
+        });
     } catch (error) {
         return res.status(500).json({
             success: false,
