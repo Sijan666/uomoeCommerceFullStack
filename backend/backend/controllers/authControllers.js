@@ -1,10 +1,28 @@
+const crypto = require("crypto");
 const User = require("../models/userSchema");
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const passwordRegex = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/;
 const bcrypt = require("bcrypt");
-const {verificationEmail, forgetPassEmail} = require("../utils/emailSender");
-const jwt = require("jsonwebtoken");
+const {
+  isEmailConfigured,
+  queueVerificationEmail,
+  queueForgetPassEmail,
+} = require("../utils/emailSender");
 const {OAuth2Client} = require("google-auth-library");
+const {
+  signAccessToken,
+  signVerifyToken,
+  signResetToken,
+  verifyVerifyToken,
+  verifyResetToken,
+  hashToken,
+} = require("../utils/tokenUtils");
+const { invalidateUserCache } = require("../middlewares/roleMiddleware");
+
+const RESET_TOKEN_TTL_MS = 5 * 60 * 1000;
+const GENERIC_LOGIN_FAILURE_MESSAGE = "Invalid email or password";
+const GENERIC_FORGOT_PASSWORD_MESSAGE =
+  "If an account with that email exists, a password reset link will be sent shortly.";
 
 
 // registration
@@ -59,20 +77,14 @@ const registrationController = async (req, res) => {
       password: hashPassword,
     }).save();
 
-    // jwt.sign({data,secret,expire})
-    const token = jwt.sign({
-        _id: user._id,
-        email: user.email,
-        role: user.role,
-      },process.env.JWT_SECRET_ACCESS,
-      { expiresIn: "10m" }
-    );
-
-    await verificationEmail  (email, token);
+    const token = signVerifyToken(user, "10m");
+    const emailQueued = queueVerificationEmail(email, token);
 
     return res.status(201).json({
       success: true,
-      message: "Registration successful. Please check your email for verification.",
+      message: emailQueued
+        ? "Registration successful. A verification email is being sent. Please check your inbox."
+        : "Registration successful, but the verification email could not be sent because email delivery is not configured. Please contact support.",
     });
   } catch (error) {
     console.error("Registration Error: ", error);
@@ -96,7 +108,7 @@ const verifyController = async (req, res) => {
       });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET_ACCESS);
+    const decoded = verifyVerifyToken(token);
 
     await User.findByIdAndUpdate(decoded._id, { isVerified: true });
 
@@ -137,9 +149,18 @@ const loginController = async (req, res) => {
     const existingUser = await User.findOne({ email: email.toLowerCase() }).select('+password');
 
     if (!existingUser) {
-      return res.status(400).json({
+      return res.status(401).json({
         success: false,
-        message: "User not exist",
+        message: GENERIC_LOGIN_FAILURE_MESSAGE,
+      });
+    }
+
+    const verifyPassword = await bcrypt.compare(password, existingUser.password);
+
+    if (!verifyPassword) {
+      return res.status(401).json({
+        success: false,
+        message: GENERIC_LOGIN_FAILURE_MESSAGE,
       });
     }
 
@@ -150,36 +171,25 @@ const loginController = async (req, res) => {
       });
     }
 
-    const verifyPassword = await bcrypt.compare(password, existingUser.password);
-
-    if (!verifyPassword) {
-      return res.status(401).json({
+    if (existingUser.status !== "active") {
+      return res.status(403).json({
         success: false,
-        message: "Invalid email or password",
+        message: "Account is deactivated or banned",
       });
     }
 
-    if (verifyPassword) {
-      // jwt.sign({data,secret,expire})
-      const accessToken = jwt.sign({
-          _id: existingUser._id,
-          email: existingUser.email,
-          role: existingUser.role,
-        },process.env.JWT_SECRET_ACCESS,
-        { expiresIn: "30d" }
-      );
-      res.status(200).json({
-        success: true,
-        message: "Login Successful",
-        data: { 
-          _id: existingUser._id,
-          fullName: existingUser.fullName,
-          email: existingUser.email,
-          role: existingUser.role,
-        },
-        accessToken : accessToken
-      });
-    }
+    const accessToken = signAccessToken(existingUser, "30d");
+    return res.status(200).json({
+      success: true,
+      message: "Login Successful",
+      data: {
+        _id: existingUser._id,
+        fullName: existingUser.fullName,
+        email: existingUser.email,
+        role: existingUser.role,
+      },
+      accessToken: accessToken
+    });
   } catch (error) {
     console.error("Login Error: ", error);
     return res.status(500).json({
@@ -202,30 +212,37 @@ const forgetPasswordController = async (req, res) => {
       });
     }
 
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
-
-    if (!existingUser) {
-      return res.status(400).json({ 
-        success: false, 
-        message: "User not exist" 
+    if (!isEmailConfigured()) {
+      console.error("[ERROR] Password reset email not sent: email transport is not configured");
+      return res.status(503).json({
+        success: false,
+        message: "Password reset email is currently unavailable. Please try again later.",
       });
     }
 
-    const forgetPassToken = jwt.sign(
-      {
-        _id: existingUser._id,
-        email: existingUser.email,
-        role: existingUser.role,
-      },
-      process.env.JWT_SECRET_ACCESS,
-      { expiresIn: "5m" }
-    );
+    const existingUser = await User.findOne({ email: email.toLowerCase() });
 
-    await forgetPassEmail(email, forgetPassToken);
+    if (existingUser) {
+      const forgetPassToken = signResetToken(existingUser, "5m");
+      const tokenHash = hashToken(forgetPassToken);
+      const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
 
-    res.status(200).json({
+      await User.updateOne(
+        { _id: existingUser._id },
+        {
+          $set: {
+            resetPasswordTokenHash: tokenHash,
+            resetPasswordExpires: expiresAt,
+          },
+        }
+      );
+
+      queueForgetPassEmail(email, forgetPassToken);
+    }
+
+    return res.status(200).json({
       success: true,
-      message: "Please check your email",
+      message: GENERIC_FORGOT_PASSWORD_MESSAGE,
     });
   } catch (error) {
     console.error("Forget Password Error: ", error);
@@ -264,11 +281,36 @@ const resetPasswordController = async (req, res) => {
       });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET_ACCESS);
-
+    const decoded = verifyResetToken(token);
+    const tokenHash = hashToken(token);
     const hashPassword = await bcrypt.hash(newPassword, 10);
 
-    await User.findByIdAndUpdate({_id:decoded._id}, { password: hashPassword });
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: decoded._id,
+        resetPasswordTokenHash: tokenHash,
+        resetPasswordExpires: { $gt: new Date() },
+      },
+      {
+        $set: {
+          password: hashPassword,
+          passwordChangedAt: new Date(),
+          resetPasswordTokenHash: null,
+          resetPasswordExpires: null,
+        },
+        $inc: { tokenVersion: 1 },
+      },
+      { new: true }
+    );
+
+    if (!updatedUser) {
+      return res.status(401).json({
+        success: false,
+        message: "invalid or expired token"
+      });
+    }
+
+    invalidateUserCache(decoded._id);
 
     return res.status(200).json({
       success: true,
@@ -319,19 +361,22 @@ const resendVerificationController = async (req, res) => {
       });
     }
 
-    const token = jwt.sign({
-        _id: existingUser._id,
-        email: existingUser.email,
-        role: existingUser.role,
-      }, process.env.JWT_SECRET_ACCESS,
-      { expiresIn: "10m" }
-    );
+    if (!isEmailConfigured()) {
+      console.error("[ERROR] Verification email not sent: email transport is not configured");
+      return res.status(503).json({
+        success: false,
+        message: "Verification email is currently unavailable. Please try again later."
+      });
+    }
 
-    await verificationEmail(email, token);
+    const token = signVerifyToken(existingUser, "10m");
+    const emailQueued = queueVerificationEmail(email, token);
 
     return res.status(200).json({
-      success: true,
-      message: "Verification email sent successfully"
+      success: emailQueued,
+      message: emailQueued
+        ? "Verification email is being sent. Please check your inbox."
+        : "Verification email could not be queued. Please try again later."
     });
   } catch (error) {
     console.error("Resend Verification Error: ", error);
@@ -422,7 +467,10 @@ const changePasswordController = async (req, res) => {
     }
 
     user.password = await bcrypt.hash(newPassword, 10);
+    user.passwordChangedAt = new Date();
+    user.tokenVersion = (Number(user.tokenVersion) || 0) + 1;
     await user.save();
+    invalidateUserCache(user._id);
 
     return res.status(200).json({
       success: true,
@@ -453,18 +501,30 @@ const googleAuthController = async (req, res) => {
       audience: process.env.GOOGLE_CLIENT_ID,
     });
     const payload = ticket.getPayload();
+
+    if (!payload || !payload.email) {
+      return res.status(400).json({ success: false, message: 'Google account email is missing' });
+    }
+
+    if (payload.email_verified !== true) {
+      return res.status(403).json({ success: false, message: 'Google account email is not verified' });
+    }
+
     const email = payload.email.toLowerCase();
     const name = payload.given_name || payload.name || '';
     const googleId = payload.sub;
 
     let user = await User.findOne({ email });
     if (user) {
+      if (user.status !== 'active') {
+        return res.status(403).json({ success: false, message: 'Account is deactivated or banned' });
+      }
       user.isVerified = true;
       if (!user.googleId) user.googleId = googleId;
       if (user.authProvider !== 'google') user.authProvider = 'google';
       await user.save();
     } else {
-      const randomPassword = Math.random().toString(36).slice(2, 12);
+      const randomPassword = crypto.randomBytes(32).toString('hex');
       const hashPassword = await bcrypt.hash(randomPassword, 10);
       user = new User({
         fullName: name,
@@ -479,11 +539,7 @@ const googleAuthController = async (req, res) => {
       await user.save();
     }
 
-    const token = jwt.sign(
-      { _id: user._id, email: user.email, role: user.role },
-      process.env.JWT_SECRET_ACCESS,
-      { expiresIn: '30d' }
-    );
+    const token = signAccessToken(user, '30d');
 
     res.status(200).json({
       success: true,

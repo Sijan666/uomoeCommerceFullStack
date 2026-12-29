@@ -46,7 +46,7 @@ const userSchema = new Schema({
     },
     status: {
       type: String,
-      enum: ["active", "deactive"],
+      enum: ["active", "deactive", "inactive", "banned"],
       default: "active",
     },
     isVerified: {
@@ -61,6 +61,24 @@ const userSchema = new Schema({
     googleId: {
       type: String,
       default: null,
+    },
+    passwordChangedAt: {
+      type: Date,
+      default: null,
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
+    resetPasswordTokenHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    resetPasswordExpires: {
+      type: Date,
+      default: null,
+      select: false,
     },
 })
 

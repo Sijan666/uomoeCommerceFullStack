@@ -1,9 +1,7 @@
-const jwt = require("jsonwebtoken");
 const User = require("../models/userSchema");
 
 const ALLOWED_PROFILE_FIELDS = [
     "fullName",
-    "email",
     "phone",
     "address",
     "city",
@@ -14,21 +12,14 @@ const ALLOWED_PROFILE_FIELDS = [
 // update profile by user
 const updateprofileController = async (req, res) => {
     try {
-        let userId;
-
-        if (req.user && req.user._id) {
-            userId = req.user._id;
-        } else if (req.headers.authorization) {
-            let token = req.headers.authorization.split(" ")[1];
-            const decoded = jwt.verify(token, process.env.JWT_SECRET_ACCESS);
-            userId = decoded._id;
-        } else {
+        if (!req.user || !req.user._id) {
             return res.status(401).json({
                 success: false,
                 message: "token is missing"
             });
         }
 
+        const userId = req.user._id;
         const existingUser = await User.findById(userId);
 
         if (!existingUser) {
@@ -48,30 +39,8 @@ const updateprofileController = async (req, res) => {
             }
         });
 
-        if (updates.email !== undefined) {
-            const normalizedEmail = String(updates.email).toLowerCase();
-
-            if (!normalizedEmail) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Email is required"
-                });
-            }
-
-            const duplicateEmail = await User.findOne({
-                email: normalizedEmail,
-                _id: { $ne: userId }
-            });
-
-            if (duplicateEmail) {
-                return res.status(409).json({
-                    success: false,
-                    message: "That email address is already associated with another account"
-                });
-            }
-
-            updates.email = normalizedEmail;
-        }
+        // Email changes require a separate re-verification flow; never silently update email here.
+        delete updates.email;
 
         if (!Object.keys(updates).length) {
             return res.status(400).json({

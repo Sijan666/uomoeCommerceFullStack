@@ -1,6 +1,6 @@
-const jwt = require("jsonwebtoken");
 const mongoose = require("mongoose");
 const User = require("../models/userSchema");
+const { verifyAccessToken } = require("../utils/tokenUtils");
 
 const USER_CACHE_TTL_MS = 30 * 1000;
 const USER_CACHE_MAX_ENTRIES = 500;
@@ -48,20 +48,10 @@ const invalidateUserCache = (userId) => {
 const loadUser = async (userId) => {
     if (!userId || !mongoose.isValidObjectId(userId)) return null;
 
-    const cached = getCachedUser(userId);
-    if (cached) return cached;
-
-    const user = await User.findById(userId)
-        .select("_id role email isVerified")
+    // Always read fresh auth state so deactivation, bans, and password changes apply immediately.
+    return User.findById(userId)
+        .select("_id role email isVerified status tokenVersion passwordChangedAt")
         .lean();
-
-    if (!user) {
-        invalidateUserCache(userId);
-        return null;
-    }
-
-    setCachedUser(userId, user);
-    return user;
 };
 
 // verify token helper
@@ -78,16 +68,14 @@ const verifyToken = (req, res) => {
     let token = authorizationToken.split(" ")[1];
 
     try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET_ACCESS);
-        // Normalize: accept _id, id, or userId from the decoded JWT payload
-        let userId = decoded._id || decoded.id || decoded.userId;
+        const decoded = verifyAccessToken(token);
+        const userId = decoded._id;
         if (!userId) {
             return res.status(401).json({
                 success: false,
                 message: "Unauthorized: invalid token payload",
             });
         }
-        // Attach the normalized userId and the full decoded payload
         req.user = { _id: userId, ...decoded };
         return decoded;
     } catch (error) {
@@ -98,8 +86,20 @@ const verifyToken = (req, res) => {
     }
 };
 
+const isTokenVersionValid = (decoded, user) => {
+    if (decoded.tokenVersion !== undefined) {
+        return Number(decoded.tokenVersion) === Number(user.tokenVersion || 0);
+    }
+    if (user.passwordChangedAt) {
+        const issuedAtMs = Number(decoded.iat) * 1000;
+        if (!Number.isFinite(issuedAtMs)) return false;
+        return issuedAtMs >= new Date(user.passwordChangedAt).getTime();
+    }
+    return true;
+};
+
 const authorize = (allowedRoles, forbiddenStatus) => async (req, res, next) => {
-    let decoded = verifyToken(req, res);
+    const decoded = verifyToken(req, res);
     if (!decoded) return;
 
     try {
@@ -109,6 +109,20 @@ const authorize = (allowedRoles, forbiddenStatus) => async (req, res, next) => {
             return res.status(401).json({
                 success: false,
                 message: "User not found in database",
+            });
+        }
+
+        if (existingUser.status !== "active") {
+            return res.status(403).json({
+                success: false,
+                message: "Account is deactivated or banned",
+            });
+        }
+
+        if (!isTokenVersionValid(decoded, existingUser)) {
+            return res.status(401).json({
+                success: false,
+                message: "invalid or expired token",
             });
         }
 
@@ -135,6 +149,34 @@ const authorize = (allowedRoles, forbiddenStatus) => async (req, res, next) => {
     }
 };
 
+const optionalAuth = async (req, res, next) => {
+    try {
+        const authorizationToken = req.headers.authorization;
+        if (!authorizationToken) return next();
+
+        const token = String(authorizationToken).split(" ")[1];
+        if (!token) return next();
+
+        const decoded = verifyAccessToken(token);
+        if (!decoded._id) return next();
+
+        const existingUser = await loadUser(decoded._id);
+        if (!existingUser || existingUser.status !== "active") return next();
+        if (!isTokenVersionValid(decoded, existingUser)) return next();
+
+        req.user = {
+            _id: decoded._id,
+            ...decoded,
+            role: existingUser.role,
+            email: existingUser.email,
+            isVerified: existingUser.isVerified,
+        };
+        return next();
+    } catch (error) {
+        return next();
+    }
+};
+
 // any authenticated user
 const authMiddleware = authorize(["user", "vendor", "admin"], 403);
 
@@ -152,5 +194,6 @@ module.exports = {
     adminMiddleware,
     vendorMiddleware,
     userMiddleware,
+    optionalAuth,
     invalidateUserCache,
 };

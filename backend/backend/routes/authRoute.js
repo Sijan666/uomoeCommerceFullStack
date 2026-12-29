@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const { registrationController, loginController, verifyController, forgetPasswordController, resetPasswordController, resendVerificationController, getMeController, changePasswordController, googleAuthController } = require("../controllers/authControllers");
 const { authMiddleware } = require("../middlewares/roleMiddleware");
+const { authLimiter, loginLimiter, passwordResetLimiter } = require("../middlewares/rateLimiter");
 
 /**
  * @swagger
@@ -38,7 +39,7 @@ const { authMiddleware } = require("../middlewares/roleMiddleware");
  *       201:
  *         description: registration successful
  */
-router.post("/registration", registrationController);
+router.post("/registration", authLimiter, registrationController);
 
 /**
  * @swagger
@@ -62,7 +63,7 @@ router.post("/registration", registrationController);
  *       200:
  *         description: login successful
  */
-router.post("/login", loginController);
+router.post("/login", loginLimiter, loginController);
 
 /**
  * @swagger
@@ -81,7 +82,7 @@ router.post("/login", loginController);
  *       200:
  *         description: account verified
  */
-router.post("/verify/:token", verifyController);
+router.post("/verify/:token", authLimiter, verifyController);
 
 /**
  * @swagger
@@ -103,7 +104,7 @@ router.post("/verify/:token", verifyController);
  *       200:
  *         description: email sent
  */
-router.post("/forgetpassword", forgetPasswordController);
+router.post("/forgetpassword", passwordResetLimiter, forgetPasswordController);
 
 /**
  * @swagger
@@ -133,7 +134,7 @@ router.post("/forgetpassword", forgetPasswordController);
  *       200:
  *         description: password reset successful
  */
-router.post("/resetpassword/:token", resetPasswordController);
+router.post("/resetpassword/:token", passwordResetLimiter, resetPasswordController);
 
 /**
  * @swagger
@@ -156,7 +157,7 @@ router.post("/resetpassword/:token", resetPasswordController);
  *       404:
  *         description: user not found
  */
-router.post("/resendverify/:email", resendVerificationController);
+router.post("/resendverify/:email", passwordResetLimiter, resendVerificationController);
 
 /**
  * @swagger
@@ -199,5 +200,5 @@ router.get("/me", authMiddleware, getMeController);
  */
 router.patch("/change-password", authMiddleware, changePasswordController);
 
-router.post("/google", googleAuthController);
+router.post("/google", loginLimiter, googleAuthController);
 module.exports = router;
