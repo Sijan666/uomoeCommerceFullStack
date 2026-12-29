@@ -10,7 +10,8 @@ const { getUserOrders, getUserOrderById, cancelUserOrder } = require("../control
 const { subscribeNewsletter } = require("../controllers/newsletterController")
 const { getPublicStoreSettings } = require("../controllers/settingsController")
 const { getBoutiques, createContactInquiry, createAppointment } = require("../controllers/clientServiceController")
-const { userMiddleware } = require("../middlewares/roleMiddleware")
+const { userMiddleware, optionalAuth } = require("../middlewares/roleMiddleware")
+const { publicWriteLimiter } = require("../middlewares/rateLimiter")
 const upload = require("../utils/storage")
 const router = express.Router()
 
@@ -52,7 +53,7 @@ router.post("/updateprofile", userMiddleware, updateprofileController)
  *       200:
  *         description: success
  */
-router.get('/allproducts', allproducts)
+router.get('/allproducts', optionalAuth, allproducts)
 
 /**
  * @swagger
@@ -70,7 +71,7 @@ router.get('/allproducts', allproducts)
  *       200:
  *         description: success
  */
-router.get("/single/product/:slug" , getSingleProduct)
+router.get("/single/product/:slug" , optionalAuth, getSingleProduct)
 
 /**
  * @swagger
@@ -121,11 +122,11 @@ router.get("/store-settings", getPublicStoreSettings)
  *       201:
  *         description: subscribed successfully
  */
-router.post("/newsletter", subscribeNewsletter)
+router.post("/newsletter", publicWriteLimiter, subscribeNewsletter)
 
 router.get("/boutiques", getBoutiques)
-router.post("/contact-inquiries", createContactInquiry)
-router.post("/appointments", createAppointment)
+router.post("/contact-inquiries", publicWriteLimiter, createContactInquiry)
+router.post("/appointments", publicWriteLimiter, createAppointment)
 
 /**
  * @swagger

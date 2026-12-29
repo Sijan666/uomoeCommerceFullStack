@@ -1,6 +1,6 @@
 const express = require("express");
 const { alluserController, registeredUsersController, deleteUserController, singleUserController, activeUserController, deactiveUserController, updateUserController, updateCategory, deleteCategory, categoryStatus, createCategoryController, allCategoriesController, allSubCategoriesController, createSubCategoryController, updateSubCategoryController, subCategoryStatusController, deleteSubCategoryController } = require("../controllers/adminController");
-const { getAllReviewsController, deleteReviewController } = require("../controllers/productController");
+const { getAllReviewsController, deleteReviewController, exportProductsController } = require("../controllers/productController");
 const { createCoupon, getAllCoupons, updateCoupon, deleteCoupon, updateCouponStatus } = require("../controllers/couponController");
 const { getAllOrders, updateOrderStatus } = require("../controllers/orderController");
 const { getAnalyticsController, getLowStockProducts } = require("../controllers/analyticsController");
@@ -438,5 +438,7 @@ router.get("/newsletter", getNewsletterSubscribers);
 
 router.get("/contact-inquiries", getContactInquiries);
 router.get("/appointments", getAppointments);
+
+router.get("/products/export", exportProductsController);
 
 module.exports = router;

@@ -1,6 +1,8 @@
+const mongoose = require("mongoose");
 const Boutique = require("../models/boutiqueSchema");
 const ContactInquiry = require("../models/contactInquirySchema");
 const Appointment = require("../models/appointmentSchema");
+const { parsePagination, buildPaginationMeta } = require("../utils/pagination");
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -170,6 +172,13 @@ const createAppointment = async (req, res) => {
       });
     }
 
+    if (!mongoose.isValidObjectId(boutiqueId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid boutique id",
+      });
+    }
+
     if (!emailRegex.test(email)) {
       return res.status(400).json({
         success: false,
@@ -235,12 +244,21 @@ const createAppointment = async (req, res) => {
 
 const getContactInquiries = async (req, res) => {
   try {
-    const inquiries = await ContactInquiry.find({}).sort({ createdAt: -1 });
+    const { page, limit, skip } = parsePagination(req.query);
+    const [total, inquiries] = await Promise.all([
+      ContactInquiry.countDocuments(),
+      ContactInquiry.find({})
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+    ]);
 
     return res.status(200).json({
       success: true,
       message: "Contact inquiries fetched successfully",
       count: inquiries.length,
+      ...buildPaginationMeta(total, page, limit),
       data: inquiries,
     });
   } catch (error) {
@@ -254,14 +272,22 @@ const getContactInquiries = async (req, res) => {
 
 const getAppointments = async (req, res) => {
   try {
-    const appointments = await Appointment.find({})
-      .populate("boutique")
-      .sort({ preferredDate: 1, createdAt: -1 });
+    const { page, limit, skip } = parsePagination(req.query);
+    const [total, appointments] = await Promise.all([
+      Appointment.countDocuments(),
+      Appointment.find({})
+        .populate("boutique")
+        .sort({ preferredDate: 1, createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+    ]);
 
     return res.status(200).json({
       success: true,
       message: "Appointments fetched successfully",
       count: appointments.length,
+      ...buildPaginationMeta(total, page, limit),
       data: appointments,
     });
   } catch (error) {

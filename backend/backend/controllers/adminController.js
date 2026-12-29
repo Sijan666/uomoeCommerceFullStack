@@ -4,15 +4,27 @@ const SubCategory = require('../models/subCategorySchema')
 const Product = require('../models/productSchema')
 const Cart = require('../models/cartSchema')
 const { invalidateUserCache } = require('../middlewares/roleMiddleware')
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination')
 const Category = Categories
 
 // all users
 const alluserController = async (req,res) => {
     try {
-        let users = await User.find({}).select('-password')
+        const { page, limit, skip } = parsePagination(req.query)
+        const [users, total] = await Promise.all([
+            User.find({})
+                .select('-password')
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            User.countDocuments()
+        ])
         return res.status(200).json({
             success : true,
             message : `${users.length} users found`,
+            count: users.length,
+            ...buildPaginationMeta(total, page, limit),
             data : users
         })
     } catch (error) {
@@ -28,14 +40,22 @@ const alluserController = async (req,res) => {
 // all registered accounts (safe projection)
 const registeredUsersController = async (req, res) => {
     try {
-        const users = await User.find({})
-            .select("_id fullName email role isVerified authProvider createdAt")
-            .sort({ createdAt: -1, _id: -1 })
-            .lean()
+        const { page, limit, skip } = parsePagination(req.query)
+        const [users, total] = await Promise.all([
+            User.find({})
+                .select("_id fullName email role isVerified authProvider createdAt")
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            User.countDocuments()
+        ])
 
         return res.status(200).json({
             success: true,
             message: `${users.length} users found`,
+            count: users.length,
+            ...buildPaginationMeta(total, page, limit),
             data: users
         })
     } catch (error) {
@@ -124,10 +144,22 @@ const singleUserController = async (req,res) => {
 // active user
 const activeUserController = async (req,res) => {
     try {
-        let data = await User.find({status : 'active'})
+        const { page, limit, skip } = parsePagination(req.query)
+        const filter = { status: 'active' }
+        const [data, total] = await Promise.all([
+            User.find(filter)
+                .select('-password')
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            User.countDocuments(filter)
+        ])
         return res.status(200).json({
             success : true,
             message : `Active user information`,
+            count: data.length,
+            ...buildPaginationMeta(total, page, limit),
             data : data
         })
     } catch (error) {
@@ -143,10 +175,22 @@ const activeUserController = async (req,res) => {
 // deactive user
 const deactiveUserController = async (req,res) => {
     try {
-        let data = await User.find({status : 'deactive'})
+        const { page, limit, skip } = parsePagination(req.query)
+        const filter = { status: 'deactive' }
+        const [data, total] = await Promise.all([
+            User.find(filter)
+                .select('-password')
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            User.countDocuments(filter)
+        ])
         return res.status(200).json({
             success : true,
             message : `Deactive user information`,
+            count: data.length,
+            ...buildPaginationMeta(total, page, limit),
             data : data
         })
     } catch (error) {
@@ -330,14 +374,22 @@ const createCategoryController = async (req, res) => {
 // admin: list all categories
 const allCategoriesController = async (req, res) => {
     try {
-        const categories = await Categories.find({})
-            .populate('owner', 'fullName email')
-            .sort({ createdAt: -1 })
+        const { page, limit, skip } = parsePagination(req.query)
+        const [total, categories] = await Promise.all([
+            Categories.countDocuments(),
+            Categories.find({})
+                .populate('owner', 'fullName email')
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
 
         return res.status(200).json({
             success: true,
             message: "All categories fetched successfully",
             count: categories.length,
+            ...buildPaginationMeta(total, page, limit),
             data: categories
         })
     } catch (error) {
@@ -352,14 +404,22 @@ const allCategoriesController = async (req, res) => {
 // admin: list all subcategories
 const allSubCategoriesController = async (req, res) => {
     try {
-        const subCategories = await SubCategory.find({})
-            .populate('parentCategory', 'name status')
-            .sort({ createdAt: -1 })
+        const { page, limit, skip } = parsePagination(req.query)
+        const [total, subCategories] = await Promise.all([
+            SubCategory.countDocuments(),
+            SubCategory.find({})
+                .populate('parentCategory', 'name status')
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
 
         return res.status(200).json({
             success: true,
             message: "All subcategories fetched successfully",
             count: subCategories.length,
+            ...buildPaginationMeta(total, page, limit),
             data: subCategories
         })
     } catch (error) {

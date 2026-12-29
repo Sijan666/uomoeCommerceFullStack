@@ -1,4 +1,5 @@
 const Newsletter = require('../models/newsletterSchema')
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination')
 
 const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -61,12 +62,21 @@ const getNewsletterSubscribers = async (req, res) => {
             filter.status = status
         }
 
-        const subscribers = await Newsletter.find(filter).sort({ createdAt: -1 })
+        const { page, limit, skip } = parsePagination(req.query)
+        const [total, subscribers] = await Promise.all([
+            Newsletter.countDocuments(filter),
+            Newsletter.find(filter)
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
 
         return res.status(200).json({
             success: true,
             message: "Newsletter subscribers fetched successfully",
             count: subscribers.length,
+            ...buildPaginationMeta(total, page, limit),
             data: subscribers
         })
     } catch (error) {
