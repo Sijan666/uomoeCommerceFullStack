@@ -41,7 +41,10 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
   const [quickViewOpen, setQuickViewOpen] = useState(false);
 
   const isWishlisted = shop.wishlist.includes(item.id);
-  const rating = Number(item.rating || 4.8);
+  const rating = Number(item.rating) || 0;
+  const reviewCount = Number(item.numReviews) || 0;
+  const stockNumber = Number(item.stock);
+  const isOutOfStock = Number.isFinite(stockNumber) && stockNumber <= 0;
   const discount = Number(item.discountPercentage) || 0;
   const originalPrice = Number(item.price) || 0;
   const offerPrice = Number(item.offerPrice) || 0;
@@ -65,6 +68,7 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
   }, [quickViewOpen]);
 
   const handleAddToCart = async () => {
+    if (isOutOfStock) return;
     try {
       const addedToBag = await shop.addToCart(item, { quantity: 1 });
       if (!addedToBag) return;
@@ -98,7 +102,9 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
       ) : (
         <FiShoppingBag aria-hidden="true" className="h-3.5 w-3.5" />
       )}
-      <span className="min-w-0 truncate">{added ? "Added to cart" : "Add to cart"}</span>
+      <span className="min-w-0 truncate">
+        {isOutOfStock ? "Out of stock" : added ? "Added to cart" : "Add to cart"}
+      </span>
     </>
   );
 
@@ -128,6 +134,11 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
             −{Math.round(discount)}%
           </span>
         )}
+        {isOutOfStock && (
+          <span className="absolute bottom-2 left-1.5 rounded-full border border-[#DCD7CF] bg-white/95 px-2 py-0.5 text-[9px] font-medium uppercase tracking-[0.1em] text-[#57524B] sm:left-3 sm:bottom-3 sm:text-[10px]">
+            Out of stock
+          </span>
+        )}
 
         <div className="absolute right-2 top-2 flex flex-col gap-1.5 sm:right-3 sm:top-3">
           <Button
@@ -149,13 +160,16 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
       <div className="flex min-w-0 flex-1 flex-col px-1 pb-1 pt-3 sm:px-1.5">
         <div className="flex min-w-0 items-center justify-between gap-2 text-[10px] text-[#756F66] sm:text-[11px]">
           <span className="min-w-0 truncate capitalize">{category}</span>
-          <span
-            className="flex shrink-0 items-center gap-1"
-            aria-label={`Rated ${rating.toFixed(1)} out of 5`}
-          >
-            <IoStar aria-hidden="true" className="h-3 w-3 text-[#A67C3D]" />
-            {rating.toFixed(1)}
-          </span>
+          {rating > 0 && (
+            <span
+              className="flex shrink-0 items-center gap-1"
+              aria-label={`Rated ${rating.toFixed(1)} out of 5${reviewCount ? ` from ${reviewCount} reviews` : ""}`}
+            >
+              <IoStar aria-hidden="true" className="h-3 w-3 text-[#A67C3D]" />
+              {rating.toFixed(1)}
+              {reviewCount > 0 ? ` (${reviewCount})` : ""}
+            </span>
+          )}
         </div>
 
         <Link
@@ -179,7 +193,8 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
         <Button
           btnText={addLabel}
           onClick={handleAddToCart}
-          className={`mt-3 flex w-full min-w-0 items-center justify-center gap-1.5 rounded-full border border-[#171512] px-1.5 py-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#171512] sm:gap-2 sm:py-2.5 sm:text-xs ${
+          disabled={isOutOfStock}
+          className={`mt-3 flex w-full min-w-0 items-center justify-center gap-1.5 rounded-full border border-[#171512] px-1.5 py-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#171512] disabled:cursor-not-allowed disabled:border-[#DCD7CF] disabled:bg-white disabled:text-[#9A948B] sm:gap-2 sm:py-2.5 sm:text-xs ${
             added ? "bg-white text-[#171512]" : "bg-[#171512] text-white"
           }`}
         />
@@ -225,10 +240,15 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
                 {item.title}
               </h2>
 
-              <p className="mt-2 flex items-center gap-1 text-xs text-[#756F66]">
-                <IoStar aria-hidden="true" className="h-3.5 w-3.5 text-[#A67C3D]" />
-                {rating.toFixed(1)}
-              </p>
+              {rating > 0 ? (
+                <p className="mt-2 flex items-center gap-1 text-xs text-[#756F66]">
+                  <IoStar aria-hidden="true" className="h-3.5 w-3.5 text-[#A67C3D]" />
+                  {rating.toFixed(1)}
+                  {reviewCount > 0 ? ` (${reviewCount} reviews)` : ""}
+                </p>
+              ) : (
+                <p className="mt-2 text-xs text-[#9A948B]">No reviews yet</p>
+              )}
 
               <p className="mt-4 text-xl font-semibold text-[#171512] sm:text-2xl">
                 ${currentPrice.toFixed(2)}
@@ -246,7 +266,8 @@ const ProductCard = ({ product, className = "", ...legacyProps }) => {
               <Button
                 btnText={addLabel}
                 onClick={handleAddToCart}
-                className="mt-5 flex w-full min-w-0 items-center justify-center gap-2 rounded-full bg-[#171512] px-3 py-3 text-xs font-medium text-white"
+                disabled={isOutOfStock}
+                className="mt-5 flex w-full min-w-0 items-center justify-center gap-2 rounded-full bg-[#171512] px-3 py-3 text-xs font-medium text-white disabled:cursor-not-allowed disabled:bg-[#DCD7CF] disabled:text-[#57524B]"
               />
               <Button
                 btnText={

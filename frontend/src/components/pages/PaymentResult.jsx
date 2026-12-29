@@ -33,23 +33,15 @@ const getTransactionReference = (searchParams) => {
   return "";
 };
 
-const resolveOrder = (orderList = [], transactionReference = "") => {
+const findMatchingOrder = (orderList = [], transactionReference = "") => {
   const needle = String(transactionReference || "").trim().toLowerCase();
-
-  if (needle) {
-    const exact = orderList.find(
-      (order) =>
-        String(order.tran_id || "").toLowerCase() === needle ||
-        String(order.id || "").toLowerCase() === needle,
-    );
-    if (exact) return exact;
-  }
+  if (!needle) return null;
 
   return (
     orderList.find(
       (order) =>
-        order.tran_id &&
-        ["pending", "failed"].includes(String(order.status || "").toLowerCase()),
+        String(order.tran_id || "").toLowerCase() === needle ||
+        String(order.id || "").toLowerCase() === needle,
     ) || null
   );
 };
@@ -95,45 +87,54 @@ const PaymentResult = ({ status = "success" }) => {
     const transactionReference = getTransactionReference(searchParams);
 
     const run = async () => {
+      if (!transactionReference) {
+        setOrder(null);
+        setError(
+          "Missing payment transaction reference (tran_id). We cannot verify or display an order without the transaction reference returned by the payment gateway.",
+        );
+        setPhase(isSuccess ? "error" : "ready");
+        return;
+      }
+
       if (isSuccess) {
         setPhase("verifying");
         setError("");
 
         try {
-          const latestOrders = await refreshOrders();
+          const verification = await verifyOrderPayment(transactionReference);
           if (!active) return;
 
-          const matchedOrder = resolveOrder(latestOrders, transactionReference);
-          const latestPending = latestOrders.find(
-            (entry) =>
-              entry.tran_id &&
-              ["pending", "failed"].includes(String(entry.status || "").toLowerCase()),
-          );
-          const tranId =
-            matchedOrder?.tran_id ||
-            transactionReference ||
-            latestPending?.tran_id ||
-            latestOrders[0]?.tran_id ||
-            "";
-
-          if (!tranId) {
-            throw new Error("We could not locate the transaction reference for this payment.");
+          if (!verification.order?.id) {
+            setOrder(null);
+            throw new Error("The verified payment response did not include an order.");
           }
 
-          const resolvedBeforeVerify = matchedOrder || resolveOrder(latestOrders, tranId);
-          if (resolvedBeforeVerify) setOrder(resolvedBeforeVerify);
-
-          const verification = await verifyOrderPayment(tranId);
-          if (!active) return;
-
-          setOrder(
-            verification.order?.id
-              ? verification.order
-              : resolveOrder(latestOrders, tranId),
-          );
+          setOrder(verification.order);
           setPhase("verified");
         } catch (verificationError) {
           if (!active) return;
+
+          const errorOrder = verificationError?.data?.order;
+          const failedStatus = String(errorOrder?.status || "").toLowerCase() === "failed";
+          const failedMessage =
+            String(verificationError?.message || "").toLowerCase() === "payment failed";
+          const isFailedGatewayResult =
+            Number(verificationError?.status) === 400 && (failedStatus || failedMessage);
+
+          if (isFailedGatewayResult) {
+            try {
+              const latestOrders = await refreshOrders();
+              if (!active) return;
+              setOrder(findMatchingOrder(latestOrders, transactionReference));
+            } catch {
+              if (active) setOrder(null);
+            }
+            setError("");
+            setPhase("failed");
+            return;
+          }
+
+          setOrder(null);
           setError(
             getErrorMessage(
               verificationError,
@@ -146,12 +147,26 @@ const PaymentResult = ({ status = "success" }) => {
       }
 
       setPhase("loading");
+      setError("");
       try {
         const latestOrders = await refreshOrders();
         if (!active) return;
-        setOrder(resolveOrder(latestOrders, transactionReference));
-      } catch {
-        if (active) setOrder(null);
+        const matchedOrder = findMatchingOrder(latestOrders, transactionReference);
+        setOrder(matchedOrder);
+        if (!matchedOrder) {
+          setError(
+            "No order matches the transaction reference returned by the payment gateway.",
+          );
+        }
+      } catch (lookupError) {
+        if (!active) return;
+        setOrder(null);
+        setError(
+          getErrorMessage(
+            lookupError,
+            "We could not load the status of this payment transaction.",
+          ),
+        );
       } finally {
         if (active) setPhase("ready");
       }
@@ -203,9 +218,12 @@ const PaymentResult = ({ status = "success" }) => {
     }
   };
 
-  const copy = STATUS_COPY[status] || STATUS_COPY.success;
   const showVerifiedSuccess = isSuccess && phase === "verified";
   const showSuccessError = isSuccess && phase === "error";
+  const isFailedResult = isSuccess && phase === "failed";
+  const effectiveStatus = isFailedResult ? "failed" : status;
+  const copy = STATUS_COPY[effectiveStatus] || STATUS_COPY.success;
+  const showIncomplete = !isSuccess || isFailedResult;
 
   if (phase === "loading" || phase === "verifying") {
     return <Loader />;
@@ -215,7 +233,7 @@ const PaymentResult = ({ status = "success" }) => {
     <FiCheck aria-hidden="true" />
   ) : showSuccessError ? (
     <FiClock aria-hidden="true" />
-  ) : status === "cancelled" ? (
+  ) : effectiveStatus === "cancelled" ? (
     <FiX aria-hidden="true" />
   ) : (
     <FiAlertTriangle aria-hidden="true" />
@@ -269,7 +287,7 @@ const PaymentResult = ({ status = "success" }) => {
 
       <Container className="max-w-3xl py-8 sm:py-12">
         <section className="rounded-2xl border border-[#E6E1D8] bg-white p-5 sm:p-8">
-          {showSuccessError && error ? (
+          {(showSuccessError || (showIncomplete && error)) && error ? (
             <p
               role="alert"
               className="border border-[#E8C9C9] bg-[#FFF8F7] px-3.5 py-3 text-xs leading-relaxed text-[#9F1D2B]"
@@ -301,7 +319,7 @@ const PaymentResult = ({ status = "success" }) => {
             </div>
           ) : null}
 
-          {!isSuccess && order ? (
+          {showIncomplete && order ? (
             <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
               <div>
                 <p className="text-[10px] uppercase tracking-[0.14em] text-[#756F66]">
@@ -374,7 +392,7 @@ const PaymentResult = ({ status = "success" }) => {
               </>
             ) : null}
 
-            {!isSuccess && orderId ? (
+            {showIncomplete && orderId ? (
               <Button
                 type="button"
                 disabled={working}
@@ -393,7 +411,7 @@ const PaymentResult = ({ status = "success" }) => {
               />
             ) : null}
 
-            {!isSuccess && orderId ? (
+            {showIncomplete && orderId ? (
               <Button
                 type="button"
                 disabled={working}
@@ -408,7 +426,7 @@ const PaymentResult = ({ status = "success" }) => {
               />
             ) : null}
 
-            {!isSuccess && !orderId ? (
+            {showIncomplete && !orderId ? (
               <>
                 <Link
                   to="/cart"

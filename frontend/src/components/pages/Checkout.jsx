@@ -128,10 +128,21 @@ const Checkout = () => {
   const [giftNote, setGiftNote] = useState("");
   const [saveAddress, setSaveAddress] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const shippingThreshold = Number(settings.freeShippingThreshold) || 150;
+  const roundMoney = (value) => Number((Number(value) || 0).toFixed(2));
+  const shippingThreshold = Number.isFinite(Number(settings.freeShippingThreshold))
+    ? Math.max(0, Number(settings.freeShippingThreshold))
+    : 150;
   const selectedDelivery = deliveryOptions.find((option) => option.id === deliveryMethod);
-  const deliveryFee = selectedDelivery?.price(subtotal, shippingThreshold) || 0;
-  const finalTotal = Math.max(0, subtotal - discount + deliveryFee);
+  const deliveryFee = roundMoney(
+    selectedDelivery?.price(roundMoney(subtotal), shippingThreshold) || 0,
+  );
+  const discountedSubtotal = roundMoney(Math.max(0, subtotal - discount));
+  const rawTaxRate = Number(settings.taxRate);
+  const taxRate = Number.isFinite(rawTaxRate) ? Math.min(100, Math.max(0, rawTaxRate)) : 8.25;
+  const tax = roundMoney((discountedSubtotal * taxRate) / 100);
+  const finalTotal = roundMoney(
+    Math.max(0, discountedSubtotal + deliveryFee + tax),
+  );
   const totalItems = cart.reduce((total, item) => total + Number(item.quantity || 0), 0);
   const hasSavedAddress = Boolean(
     user && (user.address || user.city || user.postalCode || user.country),
@@ -235,7 +246,8 @@ const Checkout = () => {
         merchandiseSubtotal: subtotal,
         coupon,
         promoSavings: discount,
-        estimatedTax: 0,
+        tax,
+        estimatedTax: tax,
         shipping: deliveryMethod,
         shippingCost: deliveryFee,
         total: finalTotal,
@@ -412,7 +424,7 @@ const Checkout = () => {
             <div className="flex justify-between gap-3"><span className="text-[#756F66]">Merchandise subtotal</span><span>{money(subtotal)}</span></div>
             {coupon && <div className="flex justify-between gap-3 text-[#C32929]"><span>Promo savings · {coupon}</span><span>−{money(discount)}</span></div>}
             <div className="flex justify-between gap-3"><span className="min-w-0 text-[#756F66]">{deliveryMethod}</span><span className="shrink-0">{deliveryFee ? money(deliveryFee) : "FREE"}</span></div>
-            <div className="flex justify-between gap-3"><span className="text-[#756F66]">Estimated tax · Duties included</span><span>{money(0)}</span></div>
+            <div className="flex justify-between gap-3"><span className="text-[#756F66]">Estimated tax ({taxRate}%)</span><span>{money(tax)}</span></div>
             <div className="flex justify-between gap-3 border-t border-[#E6E1D8] pt-3 text-lg font-semibold sm:text-xl"><span>Order total</span><span>{money(finalTotal)}</span></div>
           </div>
 

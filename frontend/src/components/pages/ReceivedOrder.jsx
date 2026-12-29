@@ -9,11 +9,11 @@ import { useShop } from "../../context/ShopContext";
 const money = (value) => `$${Number(value || 0).toFixed(2)}`;
 
 const ReceivedOrder = () => {
-  const { orders, findOrder } = useShop();
+  const { findOrder } = useShop();
   const location = useLocation();
   const [searchParams] = useSearchParams();
   const [copied, setCopied] = useState(false);
-  const order = location.state?.order || findOrder(searchParams.get("orderId")) || orders[0];
+  const order = location.state?.order || findOrder(searchParams.get("orderId")) || null;
   const shippingAddress = order?.shippingAddress || {};
   const address = [shippingAddress.street, shippingAddress.city, shippingAddress.postalCode, shippingAddress.country]
     .filter(Boolean)
@@ -105,6 +105,7 @@ const ReceivedOrder = () => {
                 <div className="flex justify-between gap-4"><span className="text-[#756F66]">Subtotal</span><span>{money(order.subtotal)}</span></div>
                 {order.coupon && <div className="flex justify-between gap-4 text-[#C32929]"><span>Offer · {order.coupon}</span><span>−{money(order.discount)}</span></div>}
                 <div className="flex justify-between gap-4"><span className="text-[#756F66]">{order.shipping || "Delivery"}</span><span>{Number(order.shippingCost) ? money(order.shippingCost) : "Complimentary"}</span></div>
+                {Number(order.tax) > 0 && <div className="flex justify-between gap-4"><span className="text-[#756F66]">Estimated tax</span><span>{money(order.tax)}</span></div>}
                 <div className="flex justify-between gap-4 border-t border-[#E6E1D8] pt-3 text-sm font-semibold"><span>Order total</span><span>{money(order.total)}</span></div>
               </div>
             </section>
@@ -120,8 +121,14 @@ const ReceivedOrder = () => {
           </>
         ) : (
           <div className="rounded-2xl border border-[#E6E1D8] bg-[#FAF8F5] px-5 py-12 text-center">
-            <p className="text-xs text-[#756F66]">No recent order is available for this account.</p>
-            <Link to="/shop" className="mt-5 inline-flex rounded-full bg-[#171512] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white">Explore the archive</Link>
+            <h2 className="text-lg font-medium text-[#171512]">Order not found</h2>
+            <p className="mt-2 text-xs leading-relaxed text-[#756F66]">
+              We could not find an order matching this confirmation link. Sign in with the account used at checkout or open the order from your account history.
+            </p>
+            <div className="mt-5 flex flex-wrap justify-center gap-3">
+              <Link to="/profile" className="inline-flex rounded-full bg-[#171512] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white">View account orders</Link>
+              <Link to="/shop" className="inline-flex rounded-full border border-[#DCD7CF] px-5 py-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#171512]">Explore the archive</Link>
+            </div>
           </div>
         )}
       </Container>

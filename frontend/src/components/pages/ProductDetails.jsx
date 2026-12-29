@@ -38,8 +38,9 @@ const ProductDetails = () => {
   const [cartError, setCartError] = useState("");
   const [shareCopied, setShareCopied] = useState(false);
   const [reviewRating, setReviewRating] = useState(5);
-  const [reviewForm, setReviewForm] = useState({ name: "", headline: "", comment: "" });
+  const [reviewForm, setReviewForm] = useState({ headline: "", comment: "" });
   const [reviews, setReviews] = useState([]);
+  const [reviewSummary, setReviewSummary] = useState({ averageRating: 0, count: 0 });
   const [reviewsLoading, setReviewsLoading] = useState(false);
   const [reviewError, setReviewError] = useState("");
   const [reviewSuccess, setReviewSuccess] = useState("");
@@ -53,20 +54,22 @@ const ProductDetails = () => {
   const allReviews = productReviews;
   const averageRating = allReviews.length
     ? allReviews.reduce((sum, review) => sum + Number(review.rating || 0), 0) / allReviews.length
-    : Number(product?.rating || 0);
+    : Number(reviewSummary.averageRating || product?.rating || 0);
+  const totalReviews = Math.max(
+    allReviews.length,
+    Number(reviewSummary.count) || Number(product?.numReviews) || 0,
+  );
   const isWishlisted = Boolean(product && wishlist.includes(product.id));
   const category = String(product?.category || "Collection").replaceAll("-", " ");
   const originalPrice = Number(product?.price || 0);
   const currentPrice = Number(product?.offerPrice ?? originalPrice);
-  const isOneSizeCategory = /bags|watches|fragrances|beauty|sunglasses|jewellery|jewelry|accessories/i.test(
-    category,
-  );
-  const sizes = isOneSizeCategory
-    ? ["Standard"]
-    : product?.sizes?.length
-      ? product.sizes
-      : ["XS", "S", "M", "L", "XL"];
-  const colors = product?.colors?.length ? product.colors : ["Obsidian", "Warm Ivory", "Sandstone"];
+  const stockCount = Math.max(0, Math.floor(Number(product?.stock) || 0));
+  const sizes = Array.isArray(product?.sizes)
+    ? product.sizes.map((size) => String(size || "").trim()).filter(Boolean)
+    : [];
+  const colors = Array.isArray(product?.colors)
+    ? product.colors.map((color) => String(color || "").trim()).filter(Boolean)
+    : [];
   const relatedProducts = products
     .filter((item) => item.id !== product?.id && item.category === product?.category)
     .slice(0, 4);
@@ -100,31 +103,45 @@ const ProductDetails = () => {
   useEffect(() => {
     setActiveImageIndex(0);
     setQuantity(1);
-    setSelectedSize(product?.sizes?.[0] || "Standard");
-    setSelectedColor(product?.colors?.[0] || "Obsidian");
+    setSelectedSize(product?.sizes?.[0] || "");
+    setSelectedColor(product?.colors?.[0] || "");
     setReviewError("");
     setReviewSuccess("");
-    setReviewForm({ name: user?.name || "", headline: "", comment: "" });
-  }, [product?.id, user?.name]);
+    setReviewForm({ headline: "", comment: "" });
+  }, [product?.id]);
+
+  useEffect(() => {
+    setQuantity((current) => {
+      if (stockCount <= 0) return 1;
+      return Math.min(Math.max(1, current), stockCount);
+    });
+  }, [stockCount]);
 
   useEffect(() => {
     if (!product?.id) {
       setReviews([]);
+      setReviewSummary({ averageRating: 0, count: 0 });
       return undefined;
     }
 
     let active = true;
     setReviewsLoading(true);
+    setReviewSummary({ averageRating: 0, count: 0 });
 
     fetchProductReviews(product.id)
       .then((response) => {
-        if (active) setReviews(response.reviews);
+        if (!active) return;
+        setReviews(response.reviews);
+        setReviewSummary({
+          averageRating: Number(response.averageRating) || 0,
+          count: Number(response.count) || response.reviews.length,
+        });
       })
       .catch((error) => {
-        if (active) {
-          setReviews([]);
-          setReviewError(getErrorMessage(error, "We could not load reviews right now."));
-        }
+        if (!active) return;
+        setReviews([]);
+        setReviewSummary({ averageRating: 0, count: 0 });
+        setReviewError(getErrorMessage(error, "We could not load reviews right now."));
       })
       .finally(() => {
         if (active) setReviewsLoading(false);
@@ -138,6 +155,14 @@ const ProductDetails = () => {
   const handleAddToCart = async () => {
     if (!product) return;
     setCartError("");
+    if (stockCount <= 0) {
+      setCartError("This piece is currently out of stock.");
+      return;
+    }
+    if (quantity > stockCount) {
+      setCartError(`Only ${stockCount} unit${stockCount === 1 ? "" : "s"} available.`);
+      return;
+    }
 
     try {
       const addedToBag = await addToCart(product, {
@@ -173,10 +198,8 @@ const ProductDetails = () => {
   const handleReviewSubmit = async (event) => {
     event.preventDefault();
     if (!product?.id || reviewSubmitting) return;
-    const form = event.currentTarget;
-    const formData = new FormData(form);
-    const headline = String(formData.get("headline") || "").trim();
-    const comment = String(formData.get("comment") || "").trim();
+    const headline = String(reviewForm.headline || "").trim();
+    const comment = String(reviewForm.comment || "").trim();
     setReviewError("");
     setReviewSuccess("");
 
@@ -200,8 +223,11 @@ const ProductDetails = () => {
       });
       const refreshed = await fetchProductReviews(product.id);
       setReviews(refreshed.reviews);
-      setReviewForm((current) => ({ ...current, headline: "", comment: "" }));
-      form.reset();
+      setReviewSummary({
+        averageRating: Number(refreshed.averageRating) || 0,
+        count: Number(refreshed.count) || refreshed.reviews.length,
+      });
+      setReviewForm({ headline: "", comment: "" });
       setReviewSuccess("Thank you. Your review has been submitted.");
     } catch (error) {
       setReviewError(getErrorMessage(error, "We could not submit your review. Please try again."));
@@ -336,7 +362,7 @@ const ProductDetails = () => {
               className="inline-flex shrink-0 items-center gap-1 text-xs text-[#57524B] hover:text-[#C32929]"
             >
               <IoStar aria-hidden="true" className="text-[#A67C3D]" />
-              {averageRating.toFixed(1)} ({allReviews.length} reviews)
+              {averageRating.toFixed(1)} ({totalReviews} reviews)
             </a>
           </div>
 
@@ -349,8 +375,14 @@ const ProductDetails = () => {
               {currentPrice < originalPrice && (
                 <span className="text-sm text-[#9A948B] line-through">${originalPrice.toFixed(2)}</span>
               )}
-              <span className="rounded-full border border-[#E6E1D8] bg-[#F7F5F2] px-3 py-0.5 text-[10px] uppercase tracking-[0.14em] text-[#171512]">
-                In stock ({product.stock || 24} ready)
+              <span
+                className={`rounded-full border px-3 py-0.5 text-[10px] uppercase tracking-[0.14em] ${
+                  stockCount > 0
+                    ? "border-[#E6E1D8] bg-[#F7F5F2] text-[#171512]"
+                    : "border-[#E8C9C9] bg-[#FFF8F7] text-[#9F1D2B]"
+                }`}
+              >
+                {stockCount > 0 ? `In stock (${stockCount} ready)` : "Out of stock"}
               </span>
             </div>
           </div>
@@ -360,50 +392,54 @@ const ProductDetails = () => {
           </p>
 
           <div className="space-y-4 border-y border-[#E8E4DD] py-4">
-            <fieldset>
-              <legend className="mb-2 text-[10px] font-medium uppercase tracking-[0.18em] text-[#756F66]">
-                Size / Format
-              </legend>
-              <div className="flex flex-wrap gap-2">
-                {sizes.map((size) => (
-                  <Button
-                    key={size}
-                    btnText={size}
-                    aria-pressed={selectedSize === size}
-                    onClick={() => setOption(setSelectedSize, size)}
-                    className={`min-w-10 rounded-full border px-3 py-2 text-xs transition-colors duration-200 ${
-                      selectedSize === size
-                        ? "border-[#171512] bg-[#171512] text-white"
-                        : "border-[#E4DFD7] bg-white text-[#171512]"
-                    }`}
-                  />
-                ))}
-              </div>
-            </fieldset>
+            {sizes.length > 0 && (
+              <fieldset>
+                <legend className="mb-2 text-[10px] font-medium uppercase tracking-[0.18em] text-[#756F66]">
+                  Size / Format
+                </legend>
+                <div className="flex flex-wrap gap-2">
+                  {sizes.map((size) => (
+                    <Button
+                      key={size}
+                      btnText={size}
+                      aria-pressed={selectedSize === size}
+                      onClick={() => setOption(setSelectedSize, size)}
+                      className={`min-w-10 rounded-full border px-3 py-2 text-xs transition-colors duration-200 ${
+                        selectedSize === size
+                          ? "border-[#171512] bg-[#171512] text-white"
+                          : "border-[#E4DFD7] bg-white text-[#171512]"
+                      }`}
+                    />
+                  ))}
+                </div>
+              </fieldset>
+            )}
 
-            <fieldset>
-              <legend className="mb-2 text-[10px] font-medium uppercase tracking-[0.18em] text-[#756F66]">
-                Finish
-              </legend>
-              <div className="flex flex-wrap gap-2">
-                {colors.map((color) => (
-                  <Button
-                    key={color}
-                    btnText={color}
-                    aria-pressed={selectedColor === color}
-                    onClick={() => setOption(setSelectedColor, color)}
-                    className={`rounded-full border px-3 py-2 text-xs transition-colors duration-200 ${
-                      selectedColor === color
-                        ? "border-[#171512] bg-[#171512] text-white"
-                        : "border-[#E4DFD7] bg-white text-[#171512]"
-                    }`}
-                  />
-                ))}
-              </div>
-            </fieldset>
+            {colors.length > 0 && (
+              <fieldset>
+                <legend className="mb-2 text-[10px] font-medium uppercase tracking-[0.18em] text-[#756F66]">
+                  Finish
+                </legend>
+                <div className="flex flex-wrap gap-2">
+                  {colors.map((color) => (
+                    <Button
+                      key={color}
+                      btnText={color}
+                      aria-pressed={selectedColor === color}
+                      onClick={() => setOption(setSelectedColor, color)}
+                      className={`rounded-full border px-3 py-2 text-xs transition-colors duration-200 ${
+                        selectedColor === color
+                          ? "border-[#171512] bg-[#171512] text-white"
+                          : "border-[#E4DFD7] bg-white text-[#171512]"
+                      }`}
+                    />
+                  ))}
+                </div>
+              </fieldset>
+            )}
             <p className="text-[11px] leading-relaxed text-[#756F66]">
-              Complimentary express dispatch on orders over $150. Order within 4 hours for today’s
-              dispatch.
+              Complimentary standard dispatch on orders over $150. Taxes and delivery are confirmed
+              at checkout.
             </p>
           </div>
 
@@ -413,21 +449,32 @@ const ProductDetails = () => {
                 <Button
                   btnText="−"
                   aria-label="Decrease quantity"
+                  disabled={stockCount <= 0 || quantity <= 1}
                   onClick={() => setQuantity((current) => Math.max(1, current - 1))}
-                  className="h-10 w-8 text-lg text-[#57524B]"
+                  className="h-10 w-8 text-lg text-[#57524B] disabled:cursor-not-allowed disabled:opacity-40"
                 />
                 <span className="w-6 text-center text-xs tabular-nums">{quantity}</span>
                 <Button
                   btnText="+"
                   aria-label="Increase quantity"
-                  onClick={() => setQuantity((current) => Math.min(Number(product.stock) || 99, current + 1))}
-                  className="h-10 w-8 text-lg text-[#57524B]"
+                  disabled={stockCount <= 0 || quantity >= stockCount}
+                  onClick={() =>
+                    setQuantity((current) => Math.min(Math.max(1, stockCount), current + 1))
+                  }
+                  className="h-10 w-8 text-lg text-[#57524B] disabled:cursor-not-allowed disabled:opacity-40"
                 />
               </div>
               <Button
-                btnText={added ? <>Added to cart <FiCheck aria-hidden="true" /></> : "Add to cart"}
+                btnText={
+                  stockCount <= 0
+                    ? "Out of stock"
+                    : added
+                      ? <>Added to cart <FiCheck aria-hidden="true" /></>
+                      : "Add to cart"
+                }
                 onClick={handleAddToCart}
-                className="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-full bg-[#171512] px-3 py-3.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-white transition-colors duration-200 hover:bg-[#C32929] sm:text-xs"
+                disabled={stockCount <= 0}
+                className="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-full bg-[#171512] px-3 py-3.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:cursor-not-allowed disabled:bg-[#9A948B] sm:text-xs"
               />
             </div>
             {cartError && (
@@ -478,7 +525,7 @@ const ProductDetails = () => {
             {[
               ["description", "Description & craft"],
               ["specifications", "Specifications & care"],
-              ["reviews", `Client reviews (${allReviews.length})`],
+              ["reviews", `Client reviews (${totalReviews})`],
             ].map(([id, label]) => (
               <Button
                 key={id}
@@ -583,15 +630,6 @@ const ProductDetails = () => {
                     ))}
                   </div>
                 </div>
-                <input
-                  name="name"
-                  required
-                  autoComplete="name"
-                  placeholder="Your name"
-                  value={reviewForm.name}
-                  onChange={(event) => setReviewForm({ ...reviewForm, name: event.target.value })}
-                  className="w-full min-w-0 border border-[#DCD7CF] px-3 py-2.5 text-xs outline-none focus:border-[#171512]"
-                />
                 <input
                   name="headline"
                   placeholder="Review headline (optional)"
