@@ -100,4 +100,7 @@ const productSchema = new Schema({
     timestamps: true
 })
 
+productSchema.index({ category: 1, subCategory: 1, owner: 1, status: 1, createdAt: -1 })
+productSchema.index({ status: 1, createdAt: -1 })
+
 module.exports = mongoose.model('Product', productSchema)

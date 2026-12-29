@@ -14,7 +14,7 @@ const subCategorySchema = new Schema({
     },
     parentCategory : {
         type : Schema.Types.ObjectId,
-        ref : "Category"
+        ref : "Categories"
     }
 })
 

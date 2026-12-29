@@ -31,4 +31,6 @@ const reviewSchema = new Schema({
     ]
 }, { timestamps: true });
 
+reviewSchema.index({ product: 1 });
+
 module.exports = mongoose.model('Review', reviewSchema);

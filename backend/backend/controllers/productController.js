@@ -9,6 +9,46 @@ const ExcelJS = require('exceljs')
 const {readSheet} = require('read-excel-file/node')
 const schema = require('../utils/bulkSchema');
 const { recalculateProductRating } = require('../utils/reviewRating')
+const { isDiscountActive } = require('../utils/cartPricing')
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination')
+
+const PUBLIC_OWNER_SELECT = "fullName"
+
+const getViewer = (req) => {
+    if (!req.user || !req.user._id) return null
+    return { _id: req.user._id, role: req.user.role }
+}
+
+const buildVisibilityFilter = (req) => {
+    const viewer = getViewer(req)
+    if (viewer && viewer.role === "admin") return null
+    if (viewer) {
+        return { $or: [{ status: "approved" }, { owner: viewer._id }] }
+    }
+    return { status: "approved" }
+}
+
+const withVisibility = (filter, req) => {
+    const visibility = buildVisibilityFilter(req)
+    if (!visibility) return filter || {}
+    if (!filter || !Object.keys(filter).length) return visibility
+    return { $and: [filter, visibility] }
+}
+
+const sanitizeProductForResponse = (product) => {
+    if (!product) return product
+    const plain = typeof product.toObject === "function" ? product.toObject() : product
+    if (plain.discountType && !isDiscountActive(plain)) {
+        return { ...plain, discountPrice: 0 }
+    }
+    return plain
+}
+
+const populateProductRelations = (query) =>
+    query
+        .populate("category")
+        .populate("subCategory")
+        .populate("owner", PUBLIC_OWNER_SELECT)
 
 // remove selected images by index or filename (single value or array)
 const removeSelectedImages = (images, deleteImage) => {
@@ -59,11 +99,22 @@ const bulkProductUpload = async (req, res) => {
             });
         }
 
+        if (!req.user || !req.user._id) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            });
+        }
+
+        const isAdmin = req.user.role === "admin"
+
         const products = objects.map((product) => { 
             return {
                 ...product,
                 slug : product.slug ? product.slug : product.title.toLowerCase().split(" ").join("-"),
                 sku : product.sku ? product.sku : `eco-${product.title.substring(0,4)}-${Date.now()}`,
+                status: isAdmin && product.status ? product.status : "pending",
+                owner: isAdmin && product.owner ? product.owner : req.user._id,
                 images: [
                     {
                         url: product.images,
@@ -95,19 +146,29 @@ const bulkProductUpload = async (req, res) => {
 // create product
 const createproduct = async (req,res) => {
     try {
-        let {title, brand, description, shortDescription, price, discountPrice, discountType, discountDate, category, subCategory, isMain, owner, stock, sizes, colors, tags, status, thumbnail} = req.body
-        if (!owner && req.user) {
-            owner = req.user._id;
+        if (!req.user || !req.user._id) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            });
         }
 
-        const allowedStatuses = ["pending", "approved", "rejected"]
-        const productStatus = status || "pending"
+        let {title, brand, description, shortDescription, price, discountPrice, discountType, discountDate, category, subCategory, isMain, owner, stock, sizes, colors, tags, status, thumbnail} = req.body
+        const isAdmin = req.user.role === "admin"
+        owner = isAdmin && owner && mongoose.isValidObjectId(owner) ? owner : req.user._id
 
-        if (!allowedStatuses.includes(productStatus)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid product status"
-            });
+        const allowedStatuses = ["pending", "approved", "rejected"]
+        let productStatus
+        if (isAdmin) {
+            productStatus = status || "pending"
+            if (!allowedStatuses.includes(productStatus)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Invalid product status"
+                });
+            }
+        } else {
+            productStatus = "pending"
         }
 
         const normalizeList = (value, fallback = []) => {
@@ -148,6 +209,12 @@ const createproduct = async (req,res) => {
 
         if (discountDate) {
             const inputDate = new Date(discountDate);
+            if (Number.isNaN(inputDate.getTime())) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Discount date must be valid"
+                });
+            }
             const today = new Date();
             inputDate.setHours(0, 0, 0, 0);
             today.setHours(0, 0, 0, 0);
@@ -274,9 +341,10 @@ const allproducts = async (req, res) => {
             sortOrder = "desc",
         } = req.query
 
-        const page = Math.max(1, parseInt(req.query.page, 10) || 1)
-        const requestedLimit = parseInt(req.query.limit, 10)
-        const limit = Number.isFinite(requestedLimit) && requestedLimit > 0 ? requestedLimit : 0
+        const { page, limit, skip } = parsePagination(req.query, {
+            defaultLimit: 100,
+            maxLimit: 100
+        })
 
         const keyword = String(search || q || "").trim()
         const filter = {}
@@ -304,6 +372,7 @@ const allproducts = async (req, res) => {
                         count: 0,
                         total: 0,
                         page,
+                        limit,
                         totalPages: 0,
                         product: [],
                         products: [],
@@ -325,6 +394,7 @@ const allproducts = async (req, res) => {
                         count: 0,
                         total: 0,
                         page,
+                        limit,
                         totalPages: 0,
                         product: [],
                         products: [],
@@ -361,38 +431,29 @@ const allproducts = async (req, res) => {
             filter.stock = { ...(filter.stock || {}), $gt: 0 }
         }
 
-        let allProducts = await Product.find(filter).populate(['category', 'subCategory', 'owner']).lean()
-
+        const catalogFilter = withVisibility(filter, req)
         const allowedSortFields = ["price", "rating", "numReviews", "stock", "title", "createdAt"]
         const sortField = allowedSortFields.includes(sortBy) ? sortBy : "createdAt"
         const direction = String(sortOrder).toLowerCase() === "asc" ? 1 : -1
+        const sort = { [sortField]: direction, _id: direction }
 
-        allProducts.sort((a, b) => {
-            if (sortField === "title") {
-                return String(a.title || "").localeCompare(String(b.title || "")) * direction
-            }
-            if (sortField === "createdAt") {
-                return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * direction
-            }
-            return ((Number(a[sortField]) || 0) - (Number(b[sortField]) || 0)) * direction
-        })
+        const [total, allProducts] = await Promise.all([
+            Product.countDocuments(catalogFilter),
+            populateProductRelations(
+                Product.find(catalogFilter).sort(sort).skip(skip).limit(limit)
+            ).lean()
+        ])
 
-        const total = allProducts.length
-        const totalPages = limit > 0 ? Math.ceil(total / limit) : total > 0 ? 1 : 0
-        const paginatedProducts = limit > 0
-            ? allProducts.slice((page - 1) * limit, page * limit)
-            : allProducts
+        const pagination = buildPaginationMeta(total, page, limit)
+        const safeProducts = allProducts.map(sanitizeProductForResponse)
 
         return res.status(200).json({
             success: true,
             message: "All products fetched successfully",
-            count: paginatedProducts.length,
-            total,
-            page,
-            limit: limit > 0 ? limit : total,
-            totalPages,
-            product: paginatedProducts,
-            products: paginatedProducts,
+            count: safeProducts.length,
+            ...pagination,
+            product: safeProducts,
+            products: safeProducts,
         })
     } catch (error) {
         return res.status(500).json({
@@ -407,6 +468,30 @@ const allproducts = async (req, res) => {
 const deleteProduct = async (req, res) => {
     try {
         const { id } = req.params;
+
+        if (!req.user || !req.user._id) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            });
+        }
+
+        const existingProduct = await Product.findById(id);
+
+        if (!existingProduct) {
+            return res.status(404).json({
+                success: false,
+                message: "Product not found!"
+            });
+        }
+
+        const isAdmin = req.user.role === "admin";
+        if (!isAdmin && String(existingProduct.owner) !== String(req.user._id)) {
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to delete this product"
+            });
+        }
 
         const existingInCart = await Cart.findOne({ productId: id });
 
@@ -453,20 +538,30 @@ const categoryWiseProducts = async (req, res) => {
             });
         }
 
-        let products = await Product.find({ category: id }).populate(["category", "subCategory", "owner"])
+        const filter = withVisibility({ category: id }, req)
+        const { page, limit, skip } = parsePagination(req.query)
+        const [total, products] = await Promise.all([
+            Product.countDocuments(filter),
+            populateProductRelations(
+                Product.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit)
+            ).lean()
+        ])
 
-        if (!products || products.length == 0) {
+        if (!total) {
             return res.status(404).json({
                 success: false,
                 message: "Product not found"
             });
         }
 
+        const safeProducts = products.map(sanitizeProductForResponse)
+
         return res.status(200).json({
             success: true,
             message: "Category wise products fetched successfully",
-            count: products.length,
-            product: products
+            count: safeProducts.length,
+            ...buildPaginationMeta(total, page, limit),
+            product: safeProducts
         });
     } catch (error) {
         return res.status(500).json({
@@ -489,20 +584,32 @@ const subCategoryWiseProducts = async (req, res) => {
             });
         }
 
-        let products = await Product.find({ subCategory: id })
+        const filter = withVisibility({ subCategory: id }, req)
+        const { page, limit, skip } = parsePagination(req.query)
+        const [total, products] = await Promise.all([
+            Product.countDocuments(filter),
+            Product.find(filter)
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
 
-        if (!products || products.length == 0) {
+        if (!total) {
             return res.status(404).json({
                 success: false,
                 message: "Product not found"
             });
         }
 
+        const safeProducts = products.map(sanitizeProductForResponse)
+
         return res.status(200).json({
             success: true,
             message: "Sub Category wise products fetched successfully",
-            count: products.length,
-            product: products
+            count: safeProducts.length,
+            ...buildPaginationMeta(total, page, limit),
+            product: safeProducts
         });
     } catch (error) {
         return res.status(500).json({
@@ -525,20 +632,32 @@ const ownerWiseProducts = async (req, res) => {
             });
         }
 
-        let products = await Product.find({ owner: id })
+        const filter = withVisibility({ owner: id }, req)
+        const { page, limit, skip } = parsePagination(req.query)
+        const [total, products] = await Promise.all([
+            Product.countDocuments(filter),
+            Product.find(filter)
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
 
-        if (!products || products.length == 0) {
+        if (!total) {
             return res.status(404).json({
                 success: false,
                 message: "Product not found"
             });
         }
 
+        const safeProducts = products.map(sanitizeProductForResponse)
+
         return res.status(200).json({
             success: true,
             message: "Owner wise products fetched successfully",
-            count: products.length,
-            product: products
+            count: safeProducts.length,
+            ...buildPaginationMeta(total, page, limit),
+            product: safeProducts
         });
     } catch (error) {
         return res.status(500).json({
@@ -562,12 +681,27 @@ const updateProduct = async (req, res) => {
             });
         }
 
+        if (!req.user || !req.user._id) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized",
+            });
+        }
+
         const existingProduct = await Product.findOne({ _id: id });
 
         if (!existingProduct) {
             return res.status(404).json({
                 success: false,
                 message: "Product does not exist.",
+            });
+        }
+
+        const isAdmin = req.user.role === "admin";
+        if (!isAdmin && String(existingProduct.owner) !== String(req.user._id)) {
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to update this product",
             });
         }
 
@@ -652,6 +786,21 @@ const updateProduct = async (req, res) => {
         delete req.body.image
         delete req.body.images
 
+        if (req.body.discountDate) {
+            const inputDate = new Date(req.body.discountDate);
+            if (Number.isNaN(inputDate.getTime())) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Discount date must be valid",
+                });
+            }
+        }
+
+        if (!isAdmin) {
+            delete req.body.owner;
+            delete req.body.status;
+        }
+
         Object.assign(existingProduct, req.body);
         existingProduct.images = images;
 
@@ -697,9 +846,23 @@ const getSingleProduct = async (req,res) => {
             });
         }
 
-        let singleProduct = await Product.findOne({slug}).populate(['category', 'subCategory', 'owner'])
+        let singleProduct = await populateProductRelations(Product.findOne({ slug }))
 
         if (!singleProduct) {
+            return res.status(404).json({
+                success: false,
+                message: "Product not found"
+            });
+        }
+
+        const viewer = getViewer(req)
+        const productOwnerId = singleProduct.owner?._id || singleProduct.owner
+        const canViewUnapproved = viewer && (
+            viewer.role === "admin" ||
+            (productOwnerId && String(productOwnerId) === String(viewer._id))
+        )
+
+        if (singleProduct.status !== "approved" && !canViewUnapproved) {
             return res.status(404).json({
                 success: false,
                 message: "Product not found"
@@ -709,7 +872,7 @@ const getSingleProduct = async (req,res) => {
         res.status(200).json({
             success : true,
             message : "Single Product",
-            data : singleProduct
+            data : sanitizeProductForResponse(singleProduct)
         })
     } catch (error) {
         return res.status(500).json({
@@ -724,7 +887,13 @@ const getSingleProduct = async (req,res) => {
 const ratingController = async (req, res) => {
     try {
         const { productId, rating, comment, headline } = req.body
-        const user = req.user ? req.user._id : req.body.user
+        if (!req.user || !req.user._id) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
+        const user = req.user._id
 
         if (!productId || rating === undefined || rating === "" || !user) {
             return res.status(400).json({
@@ -742,6 +911,13 @@ const ratingController = async (req, res) => {
             })
         }
 
+        if (!mongoose.isValidObjectId(productId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid product id"
+            })
+        }
+
         const existingProduct = await Product.findOne({ _id: productId })
 
         if (!existingProduct) {
@@ -753,8 +929,11 @@ const ratingController = async (req, res) => {
 
         const existingOrder = await Order.findOne({
             owner: user,
-            status: "paid",
-            "products.productId._id": existingProduct._id
+            status: /^paid$/i,
+            $or: [
+                { "products.productId": existingProduct._id },
+                { "products.productId._id": existingProduct._id }
+            ]
         })
 
         if (!existingOrder) {
@@ -908,29 +1087,39 @@ const getProductReviews = async (req, res) => {
             })
         }
 
-        const reviews = await Review.find({ product: id })
-            .populate("user", "fullName")
-            .sort({ createdAt: -1 })
+        const { page, limit, skip } = parsePagination(req.query, {
+            defaultLimit: 100,
+            maxLimit: 100
+        })
 
-        const stats = await Review.aggregate([
-            { $match: { product: new mongoose.Types.ObjectId(id) } },
-            {
-                $group: {
-                    _id: null,
-                    averageRating: { $avg: "$rating" },
-                    count: { $sum: 1 }
+        const [reviews, stats, totalReviews] = await Promise.all([
+            Review.find({ product: id })
+                .populate("user", "fullName")
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+            Review.aggregate([
+                { $match: { product: new mongoose.Types.ObjectId(id) } },
+                {
+                    $group: {
+                        _id: null,
+                        averageRating: { $avg: "$rating" },
+                        count: { $sum: 1 }
+                    }
                 }
-            }
+            ]),
+            Review.countDocuments({ product: id })
         ])
 
         const averageRating = stats.length ? Number(stats[0].averageRating.toFixed(2)) : 0
-        const count = stats.length ? stats[0].count : 0
 
         return res.status(200).json({
             success: true,
             message: "Reviews fetched successfully",
             averageRating,
-            count,
+            count: totalReviews,
+            ...buildPaginationMeta(totalReviews, page, limit),
             data: reviews
         })
     } catch (error) {
@@ -957,15 +1146,23 @@ const getAllReviewsController = async (req, res) => {
             filter.product = productId
         }
 
-        const reviews = await Review.find(filter)
-            .populate("user", "fullName email")
-            .populate("product", "title slug")
-            .sort({ createdAt: -1 })
+        const { page, limit, skip } = parsePagination(req.query)
+        const [total, reviews] = await Promise.all([
+            Review.countDocuments(filter),
+            Review.find(filter)
+                .populate("user", "fullName email")
+                .populate("product", "title slug")
+                .sort({ createdAt: -1, _id: -1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
 
         return res.status(200).json({
             success: true,
             message: "All reviews fetched successfully",
             count: reviews.length,
+            ...buildPaginationMeta(total, page, limit),
             data: reviews
         })
     } catch (error) {
@@ -1011,10 +1208,19 @@ const deleteReviewController = async (req, res) => {
     }
 }
 
+const EXPORT_ROW_LIMIT = 5000
+
 // export products as excel
 const exportProductsController = async (req, res) => {
     try {
-        const products = await Product.find({}).populate(['category', 'subCategory', 'owner'])
+        const products = await Product.find({})
+            .select('title description shortDescription price discountPrice discountType stock status sku slug images category subCategory owner')
+            .populate('category', 'name')
+            .populate('subCategory', 'name')
+            .populate('owner', 'fullName')
+            .sort({ createdAt: -1, _id: -1 })
+            .limit(EXPORT_ROW_LIMIT)
+            .lean()
 
         const workbook = new ExcelJS.Workbook()
         const worksheet = workbook.addWorksheet('Products')
@@ -1050,7 +1256,7 @@ const exportProductsController = async (req, res) => {
                 slug: product.slug || '',
                 category: product.category ? product.category.name : '',
                 subCategory: product.subCategory ? product.subCategory.name : '',
-                owner: product.owner ? (product.owner.fullName || product.owner.email || '') : '',
+                owner: product.owner ? (product.owner.fullName || '') : '',
                 images: product.images && product.images.length
                     ? product.images.map((image) => image.url).join(', ')
                     : ''

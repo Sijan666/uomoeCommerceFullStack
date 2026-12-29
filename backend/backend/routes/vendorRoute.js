@@ -2,9 +2,10 @@ const express = require("express")
 const { createCategory, createsubCategory } = require("../controllers/vendorController")
 const { createproduct, allproducts, categoryWiseProducts, ownerWiseProducts, subCategoryWiseProducts, deleteProduct, bulkProductUpload, updateProduct, exportProductsController } = require("../controllers/productController")
 const { createCoupon } = require("../controllers/couponController")
-const { vendorMiddleware } = require("../middlewares/roleMiddleware")
+const { adminMiddleware, vendorMiddleware, optionalAuth } = require("../middlewares/roleMiddleware")
 const router = express.Router()
 const upload = require('../utils/storage');
+const { spreadsheetUpload } = require('../utils/storage');
 
 /**
  * @swagger
@@ -136,7 +137,7 @@ router.post("/createproduct", vendorMiddleware, upload.array("image", 5), create
  *         description: All products fetched successfully
  */
 // get all products for vendor view
-router.get('/allproducts', allproducts)
+router.get('/allproducts', optionalAuth, allproducts)
 
 /**
  * @swagger
@@ -155,7 +156,7 @@ router.get('/allproducts', allproducts)
  *       500:
  *         description: Internal server error
  */
-router.get('/export/products', vendorMiddleware, exportProductsController)
+router.get('/export/products', adminMiddleware, exportProductsController)
 
 /**
  * @swagger
@@ -191,7 +192,7 @@ router.delete('/product/delete/:id', vendorMiddleware, deleteProduct);
  *       200:
  *         description: Success
  */
-router.get('/product/category/:id', categoryWiseProducts)
+router.get('/product/category/:id', optionalAuth, categoryWiseProducts)
 
 /**
  * @swagger
@@ -209,7 +210,7 @@ router.get('/product/category/:id', categoryWiseProducts)
  *       200:
  *         description: Success
  */
-router.get('/product/subcategory/:id', subCategoryWiseProducts)
+router.get('/product/subcategory/:id', optionalAuth, subCategoryWiseProducts)
 
 /**
  * @swagger
@@ -227,7 +228,7 @@ router.get('/product/subcategory/:id', subCategoryWiseProducts)
  *       200:
  *         description: Success
  */
-router.get('/product/owner/:id', ownerWiseProducts)
+router.get('/product/owner/:id', optionalAuth, ownerWiseProducts)
 
 /**
  * @swagger
@@ -250,7 +251,7 @@ router.get('/product/owner/:id', ownerWiseProducts)
  *       200:
  *         description: Bulk upload successful
  */
-router.post('/bulk/productupload', vendorMiddleware, upload.single('file'), bulkProductUpload)
+router.post('/bulk/productupload', vendorMiddleware, spreadsheetUpload.single('file'), bulkProductUpload)
 
 /**
  * @swagger

@@ -1,8 +1,9 @@
 const Categories = require('../models/categorySchema');
 const SubCategory = require('../models/subCategorySchema');
-const {notifyAdminEmail,subCatAdminEmail} = require('../utils/emailSender');
+const {queueNotifyAdminEmail, queueSubCatAdminEmail} = require('../utils/emailSender');
 const User = require("../models/userSchema");
 const ownerCategoryPromise = require('../utils/ownerCategoryPromise')
+const { parsePagination, buildPaginationMeta } = require('../utils/pagination')
 
 // create category
 const createCategory = async (req,res) => {
@@ -40,7 +41,7 @@ const createCategory = async (req,res) => {
         const admin = await User.findOne({ role: "admin" });
 
         if (admin) {
-            await notifyAdminEmail(admin.email, name);
+            queueNotifyAdminEmail(admin.email, name);
         }
 
         return res.status(201).json({
@@ -59,10 +60,22 @@ const createCategory = async (req,res) => {
 // all categories
 const allCategories = async (req,res) => {
     try {
-        let categories = await Categories.find({ status: 'active' }).populate('owner')
+        const { page, limit, skip } = parsePagination(req.query)
+        const filter = { status: 'active' }
+        const [total, categories] = await Promise.all([
+            Categories.countDocuments(filter),
+            Categories.find(filter)
+                .populate('owner', 'fullName')
+                .sort({ name: 1, _id: 1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ])
         return res.status(200).json({
             success : true,
             message : "All categories",
+            count: categories.length,
+            ...buildPaginationMeta(total, page, limit),
             data : categories
         })
     } catch (error) {
@@ -103,7 +116,7 @@ const createsubCategory = async (req,res) => {
         const admin = await User.findOne({ role: "admin" });
 
         if (admin) {
-            await subCatAdminEmail(admin.email, name);
+            queueSubCatAdminEmail(admin.email, name);
         }
 
         return res.status(201).json({
@@ -122,11 +135,23 @@ const createsubCategory = async (req,res) => {
 // all sub categories
 const allsubCategories = async (req, res) => {
     try {
-        let subcategories = await SubCategory.find({ status: 'active' }).populate('parentCategory');
+        const { page, limit, skip } = parsePagination(req.query)
+        const filter = { status: 'active' }
+        const [total, subcategories] = await Promise.all([
+            SubCategory.countDocuments(filter),
+            SubCategory.find(filter)
+                .populate('parentCategory')
+                .sort({ name: 1, _id: 1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ]);
         
         return res.status(200).json({
             success: true,
             message: "All sub categories fetched successfully",
+            count: subcategories.length,
+            ...buildPaginationMeta(total, page, limit),
             data: subcategories
         });
     } catch (error) {
@@ -142,11 +167,22 @@ const allsubCategories = async (req, res) => {
 const categorywisesubcategory = async (req, res) => {
     try {
         let { id } = req.params;
-        let categorywisesubcategory = await SubCategory.find({ parentCategory: id, status: 'active' });
+        const { page, limit, skip } = parsePagination(req.query)
+        const filter = { parentCategory: id, status: 'active' }
+        const [total, categorywisesubcategory] = await Promise.all([
+            SubCategory.countDocuments(filter),
+            SubCategory.find(filter)
+                .sort({ name: 1, _id: 1 })
+                .skip(skip)
+                .limit(limit)
+                .lean()
+        ]);
         
         return res.status(200).json({
             success: true,
             message: "Category Wise Sub Category fetched successfully",
+            count: categorywisesubcategory.length,
+            ...buildPaginationMeta(total, page, limit),
             data: categorywisesubcategory
         });
     } catch (error) {
