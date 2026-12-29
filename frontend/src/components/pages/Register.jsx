@@ -34,6 +34,13 @@ const Register = () => {
     setError("");
     setMessage("");
 
+    if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(password)) {
+      setError(
+        "Use at least 8 characters with at least one letter and one number.",
+      );
+      return;
+    }
+
     if (password !== confirmation) {
       setError("Your passwords do not match. Please try again.");
       return;
@@ -112,8 +119,11 @@ const Register = () => {
               <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#57524B]">
                 Password
                 <span className="mt-1.5 flex min-w-0 items-center border border-[#DCD7CF] pr-2 focus-within:border-[#171512]">
-                  <input type={showPassword ? "text" : "password"} name="password" required minLength={8} autoComplete="new-password" className="w-full min-w-0 bg-transparent px-3.5 py-3.5 text-xs normal-case outline-none" />
+                  <input type={showPassword ? "text" : "password"} name="password" required minLength={8} autoComplete="new-password" aria-describedby="password-requirements" className="w-full min-w-0 bg-transparent px-3.5 py-3.5 text-xs normal-case outline-none" />
                   <Button btnText={showPassword ? <FiEyeOff aria-hidden="true" /> : <FiEye aria-hidden="true" />} aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword((visible) => !visible)} className="shrink-0 p-2 text-[#756F66]" />
+                </span>
+                <span id="password-requirements" className="mt-1.5 block text-[10px] font-normal normal-case tracking-normal text-[#756F66]">
+                  At least 8 characters, including at least one letter and one number.
                 </span>
               </label>
               <label className="block text-[10px] font-medium uppercase tracking-[0.14em] text-[#57524B]">

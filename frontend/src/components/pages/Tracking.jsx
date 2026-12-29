@@ -16,37 +16,71 @@ const stages = [
 const money = (value) => `$${Number(value || 0).toFixed(2)}`;
 
 const Tracking = () => {
-  const { orders, findOrder } = useShop();
+  const { orders, findOrder, user } = useShop();
   const [searchParams] = useSearchParams();
   const [orderId, setOrderId] = useState(searchParams.get("orderId") || "");
   const [email, setEmail] = useState(searchParams.get("email") || "");
   const [result, setResult] = useState(null);
   const [searched, setSearched] = useState(false);
+  const [lookupError, setLookupError] = useState("");
+
+  const verifyLookup = (rawOrderId, rawEmail) => {
+    const id = String(rawOrderId || "").trim();
+    const emailValue = String(rawEmail || "").trim().toLowerCase();
+    setSearched(true);
+
+    if (!id || !emailValue) {
+      setResult(null);
+      setLookupError("Enter both the order reference and checkout email to look up an order.");
+      return;
+    }
+
+    if (!user) {
+      setResult(null);
+      setLookupError("Sign in with the account used at checkout to verify an order.");
+      return;
+    }
+
+    const order = findOrder(id);
+    const matchesEmail = order?.email?.trim().toLowerCase() === emailValue;
+    if (order && matchesEmail) {
+      setResult(order);
+      setLookupError("");
+      return;
+    }
+
+    setResult(null);
+    setLookupError("No order matched those details. Check the order ID and checkout email.");
+  };
 
   useEffect(() => {
+    setResult(null);
+    setSearched(false);
+    setLookupError("");
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user) return;
     const id = searchParams.get("orderId");
     const address = searchParams.get("email");
-    if (!id || !address) return;
-    const order = findOrder(id);
-    if (order && order.email?.toLowerCase() === address.toLowerCase()) {
-      setResult(order);
-      setSearched(true);
-    }
-  }, [findOrder, searchParams]);
+    if (!id && !address) return;
+    setOrderId(id || "");
+    setEmail(address || "");
+    verifyLookup(id || "", address || "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findOrder, searchParams, user]);
 
-  const showOrder = (order) => {
+  const selectRecentOrder = (order) => {
     setOrderId(order.id);
-    setEmail(order.email || "");
-    setResult(order);
-    setSearched(true);
+    setEmail("");
+    setResult(null);
+    setSearched(false);
+    setLookupError("");
   };
 
   const submitLookup = (event) => {
     event.preventDefault();
-    const order = findOrder(orderId);
-    const matchesEmail = order?.email?.trim().toLowerCase() === email.trim().toLowerCase();
-    setResult(order && matchesEmail ? order : null);
-    setSearched(true);
+    verifyLookup(orderId, email);
   };
 
   const status = String(result?.status || "Order Confirmed").toLowerCase();
@@ -58,9 +92,7 @@ const Tracking = () => {
         ? 2
         : 1;
   const address = result?.shippingAddress || {};
-  const addressText = [address.street, address.city, address.postalCode, address.country]
-    .filter(Boolean)
-    .join(", ");
+  const destinationText = [address.city, address.country].filter(Boolean).join(", ");
 
   return (
     <main className="min-w-0 overflow-x-clip bg-white text-[#171512]">
@@ -75,29 +107,59 @@ const Tracking = () => {
       <Container className="grid min-w-0 grid-cols-1 items-start gap-6 py-8 sm:py-10 lg:grid-cols-12">
         <section className="min-w-0 rounded-2xl border border-[#EAEAEA] bg-white p-5 sm:p-7 lg:col-span-5">
           <h2 className="text-xs font-semibold uppercase tracking-[0.16em]">Find an order</h2>
+          {!user && (
+            <p className="mt-4 rounded-xl border border-[#E6E1D8] bg-[#FAF8F5] px-3.5 py-3 text-[11px] leading-relaxed text-[#756F66]">
+              Sign in with the account used at checkout to verify an order. Order lookup only checks orders belonging to the signed-in account.
+            </p>
+          )}
           <form onSubmit={submitLookup} className="mt-4 space-y-3">
             <label className="block text-[10px] uppercase tracking-[0.12em] text-[#756F66]">
               Order ID
-              <input required value={orderId} onChange={(event) => setOrderId(event.target.value)} placeholder="UOMO-XXXXXX" className="mt-1.5 w-full min-w-0 rounded-xl border border-[#DCD7CF] px-3.5 py-3 text-xs uppercase outline-none focus:border-[#171512]" />
+              <input
+                required
+                value={orderId}
+                onChange={(event) => {
+                  setOrderId(event.target.value);
+                  setLookupError("");
+                }}
+                placeholder="UOMO-XXXXXX"
+                className="mt-1.5 w-full min-w-0 rounded-xl border border-[#DCD7CF] px-3.5 py-3 text-xs uppercase outline-none focus:border-[#171512]"
+              />
             </label>
             <label className="block text-[10px] uppercase tracking-[0.12em] text-[#756F66]">
               Checkout email
-              <input required type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@example.com" className="mt-1.5 w-full min-w-0 rounded-xl border border-[#DCD7CF] px-3.5 py-3 text-xs outline-none focus:border-[#171512]" />
+              <input
+                required
+                type="email"
+                value={email}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  setLookupError("");
+                }}
+                placeholder="name@example.com"
+                autoComplete="email"
+                className="mt-1.5 w-full min-w-0 rounded-xl border border-[#DCD7CF] px-3.5 py-3 text-xs outline-none focus:border-[#171512]"
+              />
             </label>
             <Button type="submit" btnText={<><FiSearch aria-hidden="true" /> Find order</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-white transition-colors hover:bg-[#C32929]" />
           </form>
-          {searched && !result && <p role="alert" className="mt-4 text-xs text-[#C32929]">No order matched those details. Check the order ID and checkout email.</p>}
+          {searched && !result && lookupError && (
+            <p role="alert" className="mt-4 text-xs leading-relaxed text-[#C32929]">
+              {lookupError}
+            </p>
+          )}
 
-          {orders.length > 0 && (
+          {user && orders.length > 0 && (
             <div className="mt-6 border-t border-[#E8E4DD] pt-5">
               <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#756F66]">Recent orders</h3>
+              <p className="mt-1 text-[11px] leading-relaxed text-[#756F66]">Select an order to fill its reference, then enter the checkout email to verify it.</p>
               <div className="mt-3 space-y-2">
                 {orders.slice(0, 4).map((order) => (
                   <Button
                     key={order.id}
                     btnText={<><span className="min-w-0 truncate text-left">{order.id}</span><span className="shrink-0 text-[#756F66]">{money(order.total)}</span></>}
-                    onClick={() => showOrder(order)}
-                    className={`flex w-full min-w-0 items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs transition-colors ${result?.id === order.id ? "border-[#171512] bg-[#F7F5F2]" : "border-[#E6E1D8] hover:border-[#171512]"}`}
+                    onClick={() => selectRecentOrder(order)}
+                    className={`flex w-full min-w-0 items-center justify-between gap-3 rounded-xl border px-3.5 py-3 text-xs transition-colors ${orderId === order.id ? "border-[#171512] bg-[#F7F5F2]" : "border-[#E6E1D8] hover:border-[#171512]"}`}
                   />
                 ))}
               </div>
@@ -137,7 +199,7 @@ const Tracking = () => {
 
               <div className="mt-7 border-t border-[#E6E1D8] pt-5">
                 <h3 className="text-[10px] font-semibold uppercase tracking-[0.16em]">Delivery & pieces</h3>
-                {addressText && <p className="mt-2 break-words text-xs text-[#756F66]">{addressText}</p>}
+                {destinationText && <p className="mt-2 break-words text-xs text-[#756F66]">Destination: {destinationText}</p>}
                 <div className="mt-3 divide-y divide-[#E6E1D8]">
                   {(result.items || []).map((item) => (
                     <div key={`${item.id}-${item.size}-${item.color}`} className="flex min-w-0 items-center gap-3 py-3">

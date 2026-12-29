@@ -14,7 +14,7 @@ const policies = [
     id: "orders-pricing",
     title: "02. Orders, Pricing & Currency",
     paragraphs: [
-      "Prices are displayed in the currency shown at checkout. A displayed price does not include duties, taxes, or other destination charges unless the checkout states otherwise. The final order summary is shown before you submit your order.",
+      "Prices are displayed in the currency shown at checkout, and the checkout summary shows the estimated sales tax and delivery charge calculated for your order. Import duties or customs charges assessed by destination authorities may be separate unless the checkout states otherwise. The final order summary is shown before you submit your order.",
       "An order confirmation records the details submitted through this storefront. If an item becomes unavailable or an apparent pricing error is identified, Client Services will contact you using the details supplied with the order.",
     ],
   },
@@ -47,8 +47,8 @@ const policies = [
     id: "privacy-data",
     title: "06. Privacy & Client Data Protection",
     paragraphs: [
-      "Information submitted through this frontend storefront supports account access, saved preferences, order preparation, and client service. This demonstration storefront stores account, cart, wishlist, address, and order details in browser local storage on the device in use.",
-      "Do not enter payment card credentials or other sensitive financial information into this demonstration storefront. You may clear locally stored data through your browser settings. Contact the concierge with questions about information submitted through the site.",
+      "Information submitted through this storefront supports account access, saved preferences, order preparation, and client service. Account, cart, wishlist, address, and order details are stored on UOMO servers and linked to your account. Browser storage is used only for your authentication session and non-essential interface preferences such as newsletter dismissal.",
+      "Payment is completed on the payment provider's hosted checkout page; payment card credentials are never collected or stored by this storefront. Contact the concierge with questions about information submitted through the site or to request deletion of your account data.",
     ],
   },
 ];

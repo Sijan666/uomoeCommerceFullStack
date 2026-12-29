@@ -1,8 +1,46 @@
-import React from "react";
+import React, { useState } from "react";
 import CountdownTimer from "../../npm/CountdownTimer";
 import comingSoonImage from "../../assets/images/coming_soon_background.jpg";
+import { getErrorMessage } from "../../services/api";
+import { subscribeNewsletter } from "../../services/storeApi";
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const ComingSoon = () => {
+  const [email, setEmail] = useState("");
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (submitting) return;
+    const trimmedEmail = email.trim().toLowerCase();
+    setMessage("");
+    setError("");
+
+    if (!EMAIL_PATTERN.test(trimmedEmail)) {
+      setError("Enter a valid email address.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const response = await subscribeNewsletter(trimmedEmail);
+      setMessage(response?.message || "Thank you for joining the private client list.");
+      setEmail("");
+    } catch (requestError) {
+      setError(
+        getErrorMessage(
+          requestError,
+          "Your subscription could not be saved. Please try again.",
+        ),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <section
       id="coming_soon"
@@ -18,7 +56,7 @@ const ComingSoon = () => {
 
           {/* Subtitle */}
           <p className="font-sans text-[14px] font-normal text-[#222222] text-center leading-6  mb-[45px] px-4 md:px-0 lg:px-0">
-            Sorry, we couldn't find the page you where looking for. We suggest
+            Sorry, we couldn't find the page you were looking for. We suggest
             that you
             <br />
             return to home page.
@@ -30,21 +68,46 @@ const ComingSoon = () => {
           </div>
 
           {/* Email + Join */}
-          <div className="flex flex-col md:flex-row lg:flex-row mx-auto justify-center gap-x-5 w-full md:w-[520px] lg:w-[720px] lg:ml-3 gap-y-5 px-4 md:px-0 lg:px-0">
+          <form
+            onSubmit={handleSubmit}
+            noValidate
+            className="mx-auto flex w-full min-w-0 flex-col justify-center gap-x-5 gap-y-3 px-4 md:w-[520px] md:flex-row md:px-0 lg:ml-3 lg:w-[720px] lg:flex-row"
+          >
             <input
               type="email"
+              required
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value);
+                if (error) setError("");
+                if (message) setMessage("");
+              }}
+              disabled={submitting}
               placeholder="Your email address"
-              className="flex-1 pt-5 pb-4 pl-[21px] box-border border border-[#E4E4E4]  text-[14px] text-[#767676] bg-white outline-none
-               font-sans font-normal w-full md:w-[400px] lg:w-[550px] h-[60px] "
+              aria-label="Email address"
+              autoComplete="email"
+              aria-invalid={Boolean(error)}
+              className="box-border h-[60px] min-w-0 flex-1 border border-[#E4E4E4] bg-white pl-[21px] pr-4 pt-5 pb-4 font-sans text-[14px] font-normal text-[#767676] outline-none focus:border-[#222222] disabled:opacity-60 md:w-[400px] lg:w-[550px]"
             />
 
             <button
-              className="bg-black text-white pt-5 pb-4 pl-[61px] pr-[69px] text-[14px] font-medium uppercase font-sans hover:bg-[#767676] transition-colors
-               w-full md:w-[150px] h-[60px] cursor-pointer duration-300"
+              type="submit"
+              disabled={submitting}
+              className="h-[60px] w-full cursor-pointer bg-black px-8 pt-5 pb-4 text-center font-sans text-[14px] font-medium uppercase text-white transition-colors duration-300 hover:bg-[#767676] disabled:cursor-not-allowed disabled:opacity-60 md:w-[150px]"
             >
-              Join
+              {submitting ? "Joining..." : "Join"}
             </button>
-          </div>
+          </form>
+          {message && (
+            <p role="status" className="mx-auto mt-4 max-w-[620px] px-4 text-center font-sans text-xs text-[#222222]">
+              {message}
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="mx-auto mt-4 max-w-[620px] px-4 text-center font-sans text-xs text-[#C32929]">
+              {error}
+            </p>
+          )}
         </div>
       </div>
     </section>

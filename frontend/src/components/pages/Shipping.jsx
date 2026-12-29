@@ -13,7 +13,7 @@ const Shipping = () => {
     const [formError, setFormError] = useState("");
     const formRef = useRef(null);
     const navigate = useNavigate();
-    const { placeOrder, cart, subtotal, discount, coupon, total, shipping, shippingCost, setShipping, user } = useShop();
+    const { placeOrder, cart, subtotal, discount, coupon, tax, total, shipping, shippingCost, setShipping, user } = useShop();
 
     const billing = {
         firstName: user?.name?.split(" ")[0] || "",
@@ -149,7 +149,7 @@ const Shipping = () => {
                                         </div>
                                     </div>
                                     <div className="textarea-container w-full">
-                                        <textarea id="message" placeholder=" "className="textarea"></textarea>
+                                        <textarea id="message" placeholder=" " className="textarea"></textarea>
                                         <label htmlFor="message" className="textarea-label">Order Notes (optional)</label>
                                     </div>
                                 </div>
@@ -177,8 +177,8 @@ const Shipping = () => {
                                     <h3 className='text-[14px] font-sans text-[#222222]'><select value={shipping} onChange={(event)=>setShipping(event.target.value)} className="bg-transparent"><option>Free</option><option>Flat Rate</option><option>Local Pickup</option></select> (${shippingCost.toFixed(2)})</h3>
                                 </div>
                                 <div className="flex justify-between items-center pb-[13px] pt-3.5 border-b border-[#E4E4E4]">
-                                    <h3 className='text-[14px] font-sans font-medium text-[#222222]'>VAT</h3>
-                                    <h3 className='text-[14px] font-sans font-medium text-[#222222]'>$0.00</h3>
+                                    <h3 className='text-[14px] font-sans font-medium text-[#222222]'>ESTIMATED TAX</h3>
+                                    <h3 className='text-[14px] font-sans font-medium text-[#222222]'>${Number(tax || 0).toFixed(2)}</h3>
                                 </div>
                                 <div className="flex justify-between items-center pt-[15px]">
                                     <h3 className='text-[14px] font-sans font-medium text-[#222222]'>TOTAL</h3>
