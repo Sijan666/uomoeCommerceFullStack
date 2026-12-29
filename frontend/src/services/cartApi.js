@@ -31,10 +31,12 @@ export async function fetchCart(ownerId) {
   };
 }
 
-export async function addCartItem(productId, quantity = 1) {
+export async function addCartItem(productId, quantity = 1, size = "", color = "") {
   const response = await api.post("/user/create/cart", {
     productId,
     quantity: Math.max(1, Number(quantity) || 1),
+    size: String(size || "").trim(),
+    color: String(color || "").trim(),
   });
 
   return normalizeCartResponse(response);

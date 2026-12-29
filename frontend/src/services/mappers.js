@@ -1,8 +1,5 @@
 import { getAssetUrl } from "./api";
 
-const DEFAULT_COLORS = ["Black", "White", "Blue"];
-const DEFAULT_SIZES = ["S", "M", "L", "XL"];
-
 export const slugifyProductTitle = (value) =>
   String(value || "product")
     .toLowerCase()
@@ -124,10 +121,12 @@ export const normalizeProduct = (product = {}) => {
     sku: product.sku || "",
     status: product.status || "pending",
     tags: Array.isArray(product.tags) ? product.tags : [],
-    colors:
-      Array.isArray(product.colors) && product.colors.length ? product.colors : DEFAULT_COLORS,
-    sizes:
-      Array.isArray(product.sizes) && product.sizes.length ? product.sizes : DEFAULT_SIZES,
+    colors: Array.isArray(product.colors)
+      ? product.colors.map((color) => String(color || "").trim()).filter(Boolean)
+      : [],
+    sizes: Array.isArray(product.sizes)
+      ? product.sizes.map((size) => String(size || "").trim()).filter(Boolean)
+      : [],
     owner: product.owner || null,
     createdAt: product.createdAt || "",
     updatedAt: product.updatedAt || "",
@@ -209,8 +208,8 @@ export const normalizeCartItem = (cartItem = {}) => {
     thumbnail: rawProduct.thumbnail,
     quantity: Math.max(0, Number(cartItem.quantity) || 0),
     stock: rawProduct.stock,
-    size: rawProduct.sizes?.[0] || "",
-    color: rawProduct.colors?.[0] || "",
+    size: String(cartItem.size || "").trim(),
+    color: String(cartItem.color || "").trim(),
     product: rawProduct,
     owner: cartItem.owner || "",
   };
@@ -362,7 +361,7 @@ export const normalizeOrder = (order = {}) => {
     email,
     phone,
     shippingAddress,
-    shipping: order.shipping || order.deliveryMethod || "Standard Atelier Delivery",
+    shipping: order.shipping || order.deliveryMethod || "Delivery",
     desc: order.desc || "",
     paymentMethod: order.paymentMethod || "Credit / Debit Card",
     status: order.status || "pending",
@@ -406,6 +405,9 @@ export const normalizeReview = (review = {}) => {
     userId: reviewer?._id || (typeof review.user === "string" ? review.user : ""),
     reviewerName,
     name: reviewerName,
+    productTitle:
+      review.productTitle ||
+      (review.product && typeof review.product === "object" ? review.product.title || "" : ""),
     headline: review.headline || review.title || "",
     title: review.headline || review.title || "",
     comment: review.comment || review.body || "",

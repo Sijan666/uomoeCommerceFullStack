@@ -101,23 +101,48 @@ export function ShopProvider({ children }) {
   const wishlistVersionRef = useRef(0);
   const sessionVersionRef = useRef(0);
 
-  const subtotal = Number(cartSummary.subtotal) || 0;
-  const discount = Number(couponDetails?.discount) || 0;
-  const shippingThreshold = Number(settings.freeShippingThreshold) || 150;
-  const shippingCost =
-    shipping === "Standard Atelier Delivery" || shipping === "Free"
-      ? subtotal >= shippingThreshold
-        ? 0
-        : 10
-      : shipping === "Global Express Courier" || shipping === "Express Courier"
-        ? subtotal >= 250
-          ? 0
-          : 15
-        : shipping === "Private Same-Day Concierge" ||
-            shipping === "Same-Day Concierge"
-          ? 25
-          : 0;
-  const total = Math.max(0, subtotal - discount + shippingCost);
+  const roundMoney = (value) => Number((Number(value) || 0).toFixed(2));
+  const subtotal = roundMoney(Math.max(0, Number(cartSummary.subtotal) || 0));
+  const discount = roundMoney(
+    Math.min(Math.max(0, Number(couponDetails?.discount) || 0), subtotal),
+  );
+  const discountedSubtotal = roundMoney(Math.max(0, subtotal - discount));
+  const rawThreshold = Number(settings.freeShippingThreshold);
+  const shippingThreshold =
+    settings.freeShippingThreshold !== undefined &&
+    settings.freeShippingThreshold !== null &&
+    Number.isFinite(rawThreshold)
+      ? Math.max(0, rawThreshold)
+      : 150;
+  const deliveryKey = String(shipping || "").trim().toLowerCase();
+  const shippingCost = roundMoney(
+    deliveryKey.includes("pickup") || deliveryKey.includes("local")
+      ? 0
+      : deliveryKey.includes("same-day") ||
+          deliveryKey.includes("sameday") ||
+          deliveryKey.includes("concierge")
+        ? 25
+        : deliveryKey.includes("express") || deliveryKey.includes("courier")
+          ? subtotal >= 250
+            ? 0
+            : 15
+          : deliveryKey.includes("free")
+            ? 0
+            : subtotal >= shippingThreshold
+              ? 0
+              : 10,
+  );
+  const rawTaxRate = Number(settings.taxRate);
+  const taxRate =
+    settings.taxRate !== undefined &&
+    settings.taxRate !== null &&
+    Number.isFinite(rawTaxRate)
+      ? Math.min(100, Math.max(0, rawTaxRate))
+      : 8.25;
+  const tax = roundMoney((discountedSubtotal * taxRate) / 100);
+  const total = roundMoney(
+    Math.max(0, discountedSubtotal + shippingCost + tax),
+  );
   const wishlist = useMemo(
     () => mapWishlist(wishlistProducts).ids,
     [wishlistProducts],
@@ -435,8 +460,11 @@ export function ShopProvider({ children }) {
       if (!productId) return false;
 
       const quantity = Math.max(1, Math.floor(Number(options.quantity) || 1));
+      const size = String(options.size ?? item.size ?? "").trim();
+      const color = String(options.color ?? item.color ?? "").trim();
+      const optimisticKey = `${productId}::${size}::${color}`;
       const optimisticItem = {
-        cartId: `optimistic-${productId}`,
+        cartId: `optimistic-${optimisticKey}`,
         id: productId,
         productId,
         title: item.title || "Product",
@@ -447,14 +475,19 @@ export function ShopProvider({ children }) {
         thumbnail: item.thumbnail || item.images?.[0] || item.image || "",
         quantity,
         stock: Number(item.stock) || 0,
-        size: options.size || item.size || item.sizes?.[0] || "",
-        color: options.color || item.color || item.colors?.[0] || "",
+        size,
+        color,
         product: item,
         owner: user?.id || user?._id || "",
       };
 
       const optimisticItems = (items) => {
-        const existingIndex = items.findIndex((row) => String(row.id) === String(productId));
+        const existingIndex = items.findIndex(
+          (row) =>
+            String(row.id) === String(productId) &&
+            String(row.size || "").trim() === size &&
+            String(row.color || "").trim() === color,
+        );
 
         if (existingIndex >= 0) {
           return items.map((row, index) =>
@@ -467,7 +500,10 @@ export function ShopProvider({ children }) {
         return [...items, optimisticItem];
       };
 
-      await runCartMutation(() => addCartItem(productId, quantity), optimisticItems);
+      await runCartMutation(
+        () => addCartItem(productId, quantity, size, color),
+        optimisticItems,
+      );
       return true;
     },
     [requireCustomer, runCartMutation, user],
@@ -481,9 +517,9 @@ export function ShopProvider({ children }) {
         items.find(
           (item) =>
             String(item.id) === String(id) &&
-            (size == null || item.size === size) &&
-            (color == null || item.color === color),
-        ) || items.find((item) => String(item.id) === String(id));
+            (size == null || String(item.size || "") === String(size)) &&
+            (color == null || String(item.color || "") === String(color)),
+        );
 
       const row = findRow(cartItemsRef.current);
       if (!row?.cartId) return false;
@@ -530,9 +566,9 @@ export function ShopProvider({ children }) {
         items.find(
           (item) =>
             String(item.id) === String(id) &&
-            (size == null || item.size === size) &&
-            (color == null || item.color === color),
-        ) || items.find((item) => String(item.id) === String(id));
+            (size == null || String(item.size || "") === String(size)) &&
+            (color == null || String(item.color || "") === String(color)),
+        );
 
       const row = findRow(cartItemsRef.current);
       if (!row?.cartId) return false;
@@ -803,8 +839,11 @@ export function ShopProvider({ children }) {
         cus_phone: String(details.phone || user.phone || "").trim(),
         coupon: coupon || undefined,
         paymentMethod: details.paymentMethod || "Credit / Debit Card",
+        deliveryMethod: details.deliveryMethod || shipping,
+        shipping: details.deliveryMethod || shipping,
         shippingCost: Number(details.shippingCost ?? shippingCost) || 0,
-        tax: 0,
+        tax: Number(details.tax ?? tax) || 0,
+        estimatedTax: Number(details.estimatedTax ?? details.tax ?? tax) || 0,
         shippingAddress: {
           street: String(address.street || user.address || "").trim(),
           apartment: String(address.apartment || "").trim(),
@@ -826,7 +865,9 @@ export function ShopProvider({ children }) {
       redirectToPayment,
       refreshOrders,
       requireCustomer,
+      shipping,
       shippingCost,
+      tax,
       user,
     ],
   );
@@ -851,6 +892,7 @@ export function ShopProvider({ children }) {
         cus_postcode: address.postalCode || user.postalCode || "",
         cus_phone: order.phone || user.phone || "",
         paymentMethod: order.paymentMethod || "Credit / Debit Card",
+        deliveryMethod: order.shipping || order.deliveryMethod || "Standard Atelier Delivery",
       });
 
       refreshOrders(user).catch(() => {});
@@ -906,14 +948,56 @@ export function ShopProvider({ children }) {
 
   const adminBulkUpdateProducts = useCallback(
     async (ids, updates) => {
-      const targets = ids
-        .map((id) => products.find((product) => String(product.id) === String(id)))
-        .filter(Boolean);
-
-      await Promise.all(
-        targets.map((product) => updateAdminProduct(product.id, updates)),
+      const targetIds = Array.from(
+        new Set(
+          (Array.isArray(ids) ? ids : [])
+            .map((id) => {
+              const product = products.find((entry) => String(entry.id) === String(id));
+              return product?.id ? String(product.id) : "";
+            })
+            .filter(Boolean),
+        ),
       );
-      return refreshProducts();
+
+      const missingIds = (Array.isArray(ids) ? ids : [])
+        .map((id) => String(id))
+        .filter((id) => !targetIds.includes(id));
+
+      const failures = missingIds.map((id) => ({
+        id,
+        message: "Product not found in the current catalog.",
+      }));
+      const chunkSize = 5;
+      const chunkResults = [];
+
+      for (let index = 0; index < targetIds.length; index += chunkSize) {
+        const chunk = targetIds.slice(index, index + chunkSize);
+        const settled = await Promise.allSettled(
+          chunk.map((id) => updateAdminProduct(id, updates)),
+        );
+        settled.forEach((result, resultIndex) => {
+          const id = chunk[resultIndex];
+          if (result.status === "fulfilled") {
+            chunkResults.push({ id, product: result.value });
+          } else {
+            failures.push({
+              id,
+              message: getErrorMessage(result.reason, "Product update failed."),
+            });
+          }
+        });
+      }
+
+      const refreshed = await refreshProducts();
+      if (failures.length) {
+        const error = new Error(
+          `${failures.length} product${failures.length === 1 ? "" : "s"} could not be updated.`,
+        );
+        error.failures = failures;
+        error.updated = chunkResults;
+        throw error;
+      }
+      return refreshed;
     },
     [products, refreshProducts],
   );
@@ -970,6 +1054,7 @@ export function ShopProvider({ children }) {
       discount,
       shipping,
       shippingCost,
+      tax,
       total,
       user,
       orders,
@@ -1025,6 +1110,7 @@ export function ShopProvider({ children }) {
       discount,
       shipping,
       shippingCost,
+      tax,
       total,
       user,
       orders,
@@ -1046,6 +1132,7 @@ export function ShopProvider({ children }) {
       changeQuantity,
       removeFromCart,
       applyCoupon,
+      setShipping,
       toggleWishlist,
       moveWishlistToCart,
       register,
