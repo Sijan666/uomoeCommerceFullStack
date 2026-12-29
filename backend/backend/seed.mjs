@@ -11,12 +11,13 @@ if (!process.env.SEED_ADMIN_PASSWORD) {
 // --- 1️⃣  MongoDB connection – exact same URI as backend/config/mongoDb ---
 const username = process.env.MONGODB_USERNAME;
 const password = process.env.MONGODB_PASSWORD;
-const dbName    = process.env.MONGODB_DBNAME;
+const configuredDbName = (process.env.MONGODB_DBNAME || process.env.MONGODB_DB_NAME || 'uomo_ecommerce').trim();
+const dbName    = configuredDbName === 'uomo_ecommerce' ? configuredDbName : 'uomo_ecommerce';
 const uri = `mongodb+srv://${username}:${password}@cluster0.nzekssh.mongodb.net/${dbName}?appName=Cluster0`;
 
 // --- Connect FIRST, before any model queries ---
-await mongoose.connect(uri);
-console.log('[SEED] Database connected');
+await mongoose.connect(uri, { dbName });
+console.log('[SEED] Connected to MongoDB database:', mongoose.connection.name);
 
 // --- 2️⃣  Register every model (so mongoose.models.* is available) ---
 const userMod   = await import('./models/userSchema.js');
