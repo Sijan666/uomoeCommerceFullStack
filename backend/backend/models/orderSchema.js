@@ -42,6 +42,43 @@ const orderSchema = new Schema({
         type: String,
         default: 'Credit / Debit Card'
     },
+    paymentStatus: {
+        type: String,
+        enum: [
+            'pending',
+            'verification_pending',
+            'paid',
+            'failed',
+            'cancelled',
+            'refunded'
+        ],
+        default: 'pending'
+    },
+    orderStatus: {
+        type: String,
+        enum: [
+            'pending',
+            'confirmed',
+            'processing',
+            'shipped',
+            'delivered',
+            'cancelled',
+            'failed'
+        ],
+        default: 'pending'
+    },
+    trxId: {
+        type: String,
+        default: ''
+    },
+    senderNumber: {
+        type: String,
+        default: ''
+    },
+    demoPayment: {
+        type: Boolean,
+        default: false
+    },
     fullName: {
         type: String,
         default: ''
