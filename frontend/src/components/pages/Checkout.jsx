@@ -1,17 +1,26 @@
 import React, { useEffect, useState } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useNavigate } from "react-router-dom";
 import {
+  FiAlertTriangle,
   FiArrowLeft,
   FiCheck,
+  FiCheckCircle,
+  FiCreditCard,
   FiGift,
   FiLock,
+  FiRefreshCw,
+  FiSend,
   FiShield,
+  FiSmartphone,
+  FiTruck,
+  FiX,
 } from "react-icons/fi";
 import Button from "../Button";
 import Container from "../Container";
 import Image from "../Image";
 import { useShop } from "../../context/ShopContext";
 import { getErrorMessage } from "../../services/api";
+import { completeDemoPayment } from "../../services/orderApi";
 
 const money = (value) => `$${Number(value || 0).toFixed(2)}`;
 const fieldClass =
@@ -45,7 +54,55 @@ const deliveryOptions = [
     note: () => "$25.00",
   },
 ];
-const paymentOptions = ["Credit / Debit Card", "Mobile Banking / Wallet"];
+const demoPaymentEnabled =
+  String(import.meta.env.VITE_ENABLE_DEMO_PAYMENT || "")
+    .trim()
+    .toLowerCase() === "true";
+const aamarPayMethodIds = ["Credit / Debit Card", "Mobile Banking / Wallet"];
+const manualTransferFallback = {
+  bkash: "01312-345678",
+  nagad: "01812-345678",
+  bankName: "UOMO Atelier · City Bank",
+  accountName: "UOMO Commerce Ltd.",
+  accountNumber: "0123456789012",
+  note: "Send the exact order total and include your Order ID in the reference. Our concierge verifies transfers within 1 business day.",
+};
+const paymentOptions = [
+  {
+    id: "Credit / Debit Card",
+    label: "Credit / Debit Card",
+    hint: "AamarPay secure checkout",
+    icon: FiCreditCard,
+  },
+  {
+    id: "Mobile Banking / Wallet",
+    label: "Mobile Banking / Wallet",
+    hint: "AamarPay secure checkout",
+    icon: FiSmartphone,
+  },
+  {
+    id: "cod",
+    label: "Cash on Delivery",
+    hint: "Pay in cash when your order arrives",
+    icon: FiTruck,
+  },
+  {
+    id: "manual_transfer",
+    label: "Bank / bKash / Nagad Transfer",
+    hint: "Submit TrxID for manual verification",
+    icon: FiSend,
+  },
+  ...(demoPaymentEnabled
+    ? [
+        {
+          id: "demo",
+          label: "Demo Gateway",
+          hint: "Sandbox payment simulation",
+          icon: FiShield,
+        },
+      ]
+    : []),
+];
 
 const Field = ({ label, error, className = "", ...props }) => (
   <label className={`block min-w-0 text-[10px] font-medium uppercase tracking-[0.12em] text-[#756F66] ${className}`}>
@@ -78,6 +135,7 @@ const Checkout = () => {
     applyCoupon,
     startPayment,
   } = useShop();
+  const navigate = useNavigate();
   const [contact, setContact] = useState({
     fullName: user?.name || "",
     email: user?.email || "",
@@ -119,7 +177,11 @@ const Checkout = () => {
         ? "Private Same-Day Concierge"
         : "Standard Atelier Delivery";
   const [deliveryMethod, setDeliveryMethod] = useState(initialDelivery);
-  const [paymentMethod, setPaymentMethod] = useState(paymentOptions[0]);
+  const [paymentMethod, setPaymentMethod] = useState(paymentOptions[0].id);
+  const [manualTrxId, setManualTrxId] = useState("");
+  const [manualSenderNumber, setManualSenderNumber] = useState("");
+  const [demoSession, setDemoSession] = useState(null);
+  const [demoBusy, setDemoBusy] = useState(false);
   const [fieldErrors, setFieldErrors] = useState({});
   const [formError, setFormError] = useState("");
   const [promoCode, setPromoCode] = useState(coupon || "");
@@ -147,6 +209,17 @@ const Checkout = () => {
   const hasSavedAddress = Boolean(
     user && (user.address || user.city || user.postalCode || user.country),
   );
+  const isAamarPayPayment = aamarPayMethodIds.includes(paymentMethod);
+  const manualDetails = {
+    bkash: settings.manualBkashNumber || manualTransferFallback.bkash,
+    nagad: settings.manualNagadNumber || manualTransferFallback.nagad,
+    bankName: settings.manualBankName || manualTransferFallback.bankName,
+    accountName:
+      settings.manualBankAccountName || manualTransferFallback.accountName,
+    accountNumber:
+      settings.manualBankAccountNumber || manualTransferFallback.accountNumber,
+    note: settings.manualPaymentNote || manualTransferFallback.note,
+  };
 
   useEffect(() => {
     setShipping(deliveryMethod);
@@ -200,6 +273,14 @@ const Checkout = () => {
     if (!address.city.trim()) errors.city = "Enter a city.";
     if (!address.postalCode.trim()) errors.postalCode = "Enter a postal or ZIP code.";
     if (!address.country) errors.country = "Select a country.";
+    if (paymentMethod === "manual_transfer") {
+      if (!manualTrxId.trim()) {
+        errors.trxId = "Enter the transfer Transaction ID (TrxID).";
+      }
+      if (!manualSenderNumber.trim()) {
+        errors.senderNumber = "Enter the sender number used for the transfer.";
+      }
+    }
 
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
@@ -234,13 +315,16 @@ const Checkout = () => {
         });
       }
 
-      await startPayment({
+      const result = await startPayment({
         fullName: contact.fullName.trim(),
         email: contact.email.trim().toLowerCase(),
         phone: contact.phone.trim(),
         shippingAddress,
         deliveryMethod,
         paymentMethod,
+        trxId: paymentMethod === "manual_transfer" ? manualTrxId.trim() : "",
+        senderNumber:
+          paymentMethod === "manual_transfer" ? manualSenderNumber.trim() : "",
         giftPackaging,
         giftNote: giftPackaging ? giftNote.trim() : "",
         merchandiseSubtotal: subtotal,
@@ -252,6 +336,33 @@ const Checkout = () => {
         shippingCost: deliveryFee,
         total: finalTotal,
       });
+      const savedOrder = result?.order || null;
+      const savedMethod = String(savedOrder?.paymentMethod || paymentMethod || "")
+        .trim()
+        .toLowerCase();
+
+      if (savedMethod === "cod" || savedMethod === "manual_transfer") {
+        const reference = savedOrder?.tran_id || savedOrder?.id || "";
+        if (!reference) {
+          throw new Error("Your order was saved, but the order reference was missing.");
+        }
+        navigate(`/checkout/success?tran_id=${encodeURIComponent(reference)}`, {
+          replace: true,
+        });
+        return;
+      }
+
+      if (savedMethod === "demo") {
+        if (!savedOrder) {
+          throw new Error("Demo payment did not return an order reference.");
+        }
+        setDemoSession({
+          order: savedOrder,
+          tranId: savedOrder.tran_id || savedOrder.id,
+          status: "ready",
+          message: "",
+        });
+      }
     } catch (error) {
       setFormError(
         getErrorMessage(error, "We could not start secure payment. Please review your bag and try again."),
@@ -259,6 +370,57 @@ const Checkout = () => {
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleDemoOutcome = async (outcome) => {
+    if (!demoSession || demoBusy) return;
+    setDemoBusy(true);
+    try {
+      const result = await completeDemoPayment(demoSession.tranId, outcome);
+      if (outcome === "success" && result.success) {
+        const reference = result.order?.tran_id || demoSession.tranId;
+        setDemoSession(null);
+        navigate(`/checkout/success?tran_id=${encodeURIComponent(reference)}`, {
+          replace: true,
+        });
+        return;
+      }
+      if (outcome === "success") {
+        throw new Error(result.message || "Demo payment could not be completed.");
+      }
+      setDemoSession((current) =>
+        current
+          ? {
+              ...current,
+              status: "failed",
+              message: result.message || "Demo payment was declined by the gateway.",
+            }
+          : current,
+      );
+    } catch (error) {
+      setDemoSession((current) =>
+        current
+          ? {
+              ...current,
+              status: "failed",
+              message: getErrorMessage(
+                error,
+                outcome === "success"
+                  ? "Demo payment could not be completed."
+                  : "Demo payment was declined by the gateway.",
+              ),
+            }
+          : current,
+      );
+    } finally {
+      setDemoBusy(false);
+    }
+  };
+
+  const retryDemoSimulation = () => {
+    setDemoSession((current) =>
+      current ? { ...current, status: "ready", message: "" } : current,
+    );
   };
 
   return (
@@ -357,23 +519,148 @@ const Checkout = () => {
 
           <section className="space-y-4 rounded-2xl border border-[#EAEAEA] bg-white p-5 sm:p-7">
             <SectionHeading number="04" title="Payment method" />
-            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
-              {paymentOptions.map((method) => (
-                <label key={method} className={`flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border px-3 py-2.5 text-[10px] transition-colors ${paymentMethod === method ? "border-[#171512] bg-[#FAF8F5]" : "border-[#EAEAEA] bg-white"}`}>
-                  <input type="radio" name="paymentMethod" checked={paymentMethod === method} onChange={() => setPaymentMethod(method)} className="shrink-0 accent-[#171512]" />
-                  <span>{method}</span>
-                </label>
-              ))}
+            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+              {paymentOptions.map((option) => {
+                const Icon = option.icon;
+                const selected = paymentMethod === option.id;
+                return (
+                  <label
+                    key={option.id}
+                    className={`flex min-h-11 min-w-0 cursor-pointer items-start gap-2.5 rounded-xl border px-3 py-2.5 text-[10px] transition-colors ${
+                      selected
+                        ? "border-[#171512] bg-[#FAF8F5]"
+                        : "border-[#EAEAEA] bg-white"
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      value={option.id}
+                      checked={selected}
+                      onChange={() => setPaymentMethod(option.id)}
+                      className="mt-0.5 shrink-0 accent-[#171512]"
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex min-w-0 items-center gap-2 font-medium text-[#171512]">
+                        <Icon aria-hidden="true" className="shrink-0 text-xs" />
+                        <span className="min-w-0 break-words">{option.label}</span>
+                      </span>
+                      <span className="mt-1 block text-[9px] leading-relaxed text-[#756F66]">
+                        {option.hint}
+                      </span>
+                    </span>
+                  </label>
+                );
+              })}
             </div>
 
-            <div className="border-t border-[#E8E4DD] pt-4">
-              <p className="flex items-start gap-2 rounded-xl bg-[#FAF8F5] p-3.5 text-xs leading-relaxed text-[#57524B]">
-                <FiLock aria-hidden="true" className="mt-0.5 shrink-0" />
-                After placing your order you will be redirected to AamarPay&apos;s secure hosted
-                checkout to complete payment. Your final payment method is selected on the gateway,
-                and card or wallet details are never collected or stored by UOMO.
-              </p>
-            </div>
+            {isAamarPayPayment && (
+              <div className="border-t border-[#E8E4DD] pt-4">
+                <p className="flex items-start gap-2 rounded-xl bg-[#FAF8F5] p-3.5 text-xs leading-relaxed text-[#57524B]">
+                  <FiLock aria-hidden="true" className="mt-0.5 shrink-0" />
+                  After placing your order you will be redirected to AamarPay&apos;s secure hosted
+                  checkout to complete payment. Your final payment method is selected on the
+                  gateway, and card or wallet details are never collected or stored by UOMO.
+                </p>
+              </div>
+            )}
+
+            {paymentMethod === "cod" && (
+              <div className="border-t border-[#E8E4DD] pt-4">
+                <p className="flex items-start gap-2 rounded-xl bg-[#FAF8F5] p-3.5 text-xs leading-relaxed text-[#57524B]">
+                  <FiTruck aria-hidden="true" className="mt-0.5 shrink-0" />
+                  Pay in cash when your order is delivered. Your order is confirmed immediately and
+                  payment stays pending until the courier collects it.
+                </p>
+              </div>
+            )}
+
+            {paymentMethod === "manual_transfer" && (
+              <div className="min-w-0 space-y-4 border-t border-[#E8E4DD] pt-4">
+                <div className="min-w-0 rounded-xl bg-[#FAF8F5] p-3.5">
+                  <p className="text-xs leading-relaxed text-[#57524B]">
+                    Send the exact order total to one of the accounts below, then enter your
+                    Transaction ID (TrxID) and sender number.
+                  </p>
+                  <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="min-w-0 rounded-lg border border-[#E6E1D8] bg-white p-3">
+                      <p className="text-[9px] font-medium uppercase tracking-[0.14em] text-[#756F66]">
+                        bKash · Personal
+                      </p>
+                      <p className="mt-1 break-all text-xs font-semibold text-[#171512]">
+                        {manualDetails.bkash}
+                      </p>
+                    </div>
+                    <div className="min-w-0 rounded-lg border border-[#E6E1D8] bg-white p-3">
+                      <p className="text-[9px] font-medium uppercase tracking-[0.14em] text-[#756F66]">
+                        Nagad · Personal
+                      </p>
+                      <p className="mt-1 break-all text-xs font-semibold text-[#171512]">
+                        {manualDetails.nagad}
+                      </p>
+                    </div>
+                    <div className="min-w-0 rounded-lg border border-[#E6E1D8] bg-white p-3 sm:col-span-2">
+                      <p className="text-[9px] font-medium uppercase tracking-[0.14em] text-[#756F66]">
+                        Bank transfer
+                      </p>
+                      <dl className="mt-2 grid min-w-0 grid-cols-1 gap-1.5 text-[11px] sm:grid-cols-3">
+                        <div className="min-w-0">
+                          <dt className="text-[#756F66]">Bank</dt>
+                          <dd className="break-words font-medium">{manualDetails.bankName}</dd>
+                        </div>
+                        <div className="min-w-0">
+                          <dt className="text-[#756F66]">Account name</dt>
+                          <dd className="break-words font-medium">{manualDetails.accountName}</dd>
+                        </div>
+                        <div className="min-w-0">
+                          <dt className="text-[#756F66]">Account number</dt>
+                          <dd className="break-all font-medium">{manualDetails.accountNumber}</dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </div>
+                  <p className="mt-3 text-[10px] leading-relaxed text-[#756F66]">
+                    {manualDetails.note}
+                  </p>
+                </div>
+                <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field
+                    label="Transaction ID (TrxID)"
+                    name="trxId"
+                    value={manualTrxId}
+                    onChange={(event) => {
+                      setManualTrxId(event.target.value);
+                      setFieldErrors((current) => ({ ...current, trxId: "" }));
+                    }}
+                    error={fieldErrors.trxId}
+                    placeholder="e.g. 9F2K7D54"
+                  />
+                  <Field
+                    label="Sender number"
+                    name="senderNumber"
+                    type="tel"
+                    autoComplete="tel"
+                    value={manualSenderNumber}
+                    onChange={(event) => {
+                      setManualSenderNumber(event.target.value);
+                      setFieldErrors((current) => ({ ...current, senderNumber: "" }));
+                    }}
+                    error={fieldErrors.senderNumber}
+                    placeholder="e.g. 017XXXXXXXX"
+                  />
+                </div>
+              </div>
+            )}
+
+            {paymentMethod === "demo" && (
+              <div className="border-t border-[#E8E4DD] pt-4">
+                <p className="flex items-start gap-2 rounded-xl bg-[#FAF8F5] p-3.5 text-xs leading-relaxed text-[#57524B]">
+                  <FiShield aria-hidden="true" className="mt-0.5 shrink-0" />
+                  Sandbox demo gateway is enabled. Placing this order opens a simulated gateway
+                  where you can test a successful or failed payment.
+                </p>
+              </div>
+            )}
           </section>
           </div>
 
@@ -441,6 +728,120 @@ const Checkout = () => {
         </aside>
         </form>
       </Container>
+
+      {demoSession && (
+        <div className="fixed inset-0 z-50 flex min-w-0 items-center justify-center overflow-y-auto bg-[#171512]/60 p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="demo-gateway-title"
+            className="w-full min-w-0 max-w-md rounded-2xl border border-[#E6E1D8] bg-white p-5 sm:p-7"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[10px] font-medium uppercase tracking-[0.2em] text-[#C32929]">
+                  Sandbox Payment Gateway
+                </p>
+                <h2
+                  id="demo-gateway-title"
+                  className="mt-1 text-lg font-medium tracking-tight"
+                >
+                  Demo transaction
+                </h2>
+              </div>
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#E6E1D8] bg-[#F7F5F2] text-[#171512]">
+                <FiShield aria-hidden="true" />
+              </span>
+            </div>
+
+            {demoSession.status === "failed" ? (
+              <div className="mt-5">
+                <div className="rounded-xl border border-[#E8C9C9] bg-[#FFF8F7] p-3.5 text-xs leading-relaxed text-[#9F1D2B]">
+                  <p className="flex items-center gap-2 font-semibold">
+                    <FiAlertTriangle aria-hidden="true" />
+                    Payment simulation failed
+                  </p>
+                  <p className="mt-1.5">
+                    {demoSession.message || "The demo gateway declined this transaction."}
+                  </p>
+                </div>
+                <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
+                  <Button
+                    type="button"
+                    disabled={demoBusy}
+                    btnText={
+                      <>
+                        <FiRefreshCw aria-hidden="true" />
+                        Try again
+                      </>
+                    }
+                    onClick={retryDemoSimulation}
+                    className="flex w-full min-w-0 items-center justify-center gap-2 rounded-full bg-[#171512] px-4 py-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-white transition-colors hover:bg-[#2A2723] disabled:cursor-wait disabled:opacity-60"
+                  />
+                  <Button
+                    type="button"
+                    disabled={demoBusy}
+                    btnText="Return to checkout"
+                    onClick={() => setDemoSession(null)}
+                    className="w-full min-w-0 rounded-full border border-[#DCD7CF] bg-white px-4 py-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#171512] transition-colors hover:border-[#171512] disabled:cursor-wait disabled:opacity-60"
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                <dl className="mt-5 space-y-3 rounded-xl border border-[#E6E1D8] bg-[#FAF8F5] p-3.5 text-xs">
+                  <div className="flex min-w-0 justify-between gap-3">
+                    <dt className="shrink-0 text-[#756F66]">Transaction ID</dt>
+                    <dd className="min-w-0 break-all text-right font-medium">
+                      {demoSession.tranId}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-3 border-t border-[#E6E1D8] pt-3">
+                    <dt className="text-[#756F66]">Order total</dt>
+                    <dd className="font-semibold">
+                      {money(demoSession.order?.total ?? finalTotal)}
+                    </dd>
+                  </div>
+                </dl>
+                <p className="mt-4 text-xs leading-relaxed text-[#756F66]">
+                  This is a simulated gateway. Choose an outcome to test the checkout flow. No real
+                  charge will be made.
+                </p>
+                <div className="mt-5 flex flex-col gap-2.5 sm:flex-row">
+                  <Button
+                    type="button"
+                    disabled={demoBusy}
+                    btnText={
+                      demoBusy ? (
+                        "Processing…"
+                      ) : (
+                        <>
+                          <FiCheckCircle aria-hidden="true" />
+                          Simulate Success
+                        </>
+                      )
+                    }
+                    onClick={() => handleDemoOutcome("success")}
+                    className="flex w-full min-w-0 items-center justify-center gap-2 rounded-full bg-[#171512] px-4 py-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-white transition-colors hover:bg-[#2A2723] disabled:cursor-wait disabled:opacity-60"
+                  />
+                  <Button
+                    type="button"
+                    disabled={demoBusy}
+                    btnText={
+                      <>
+                        <FiX aria-hidden="true" />
+                        Simulate Fail
+                      </>
+                    }
+                    onClick={() => handleDemoOutcome("fail")}
+                    className="flex w-full min-w-0 items-center justify-center gap-2 rounded-full border border-[#DCD7CF] bg-white px-4 py-3 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#171512] transition-colors hover:border-[#C32929] hover:text-[#C32929] disabled:cursor-wait disabled:opacity-60"
+                  />
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      )}
     </main>
   );
 };
