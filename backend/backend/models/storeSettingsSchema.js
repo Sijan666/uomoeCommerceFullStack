@@ -62,6 +62,30 @@ const storeSettingsSchema = new Schema({
         type: Date,
         default: null
     },
+    manualBkashNumber: {
+        type: String,
+        default: "01312-345678"
+    },
+    manualNagadNumber: {
+        type: String,
+        default: "01812-345678"
+    },
+    manualBankName: {
+        type: String,
+        default: "UOMO Atelier · City Bank"
+    },
+    manualBankAccountName: {
+        type: String,
+        default: "UOMO Commerce Ltd."
+    },
+    manualBankAccountNumber: {
+        type: String,
+        default: "0123456789012"
+    },
+    manualPaymentNote: {
+        type: String,
+        default: "Send the exact order total and include your Order ID in the reference. Our concierge verifies transfers within 1 business day."
+    },
     updatedBy: {
         type: Schema.Types.ObjectId,
         ref: "User"
