@@ -47,7 +47,13 @@ const updateStoreSettings = async (req, res) => {
             "flashSaleBadge",
             "flashSaleTitle",
             "flashSaleMessage",
-            "flashSaleEndsAt"
+            "flashSaleEndsAt",
+            "manualBkashNumber",
+            "manualNagadNumber",
+            "manualBankName",
+            "manualBankAccountName",
+            "manualBankAccountNumber",
+            "manualPaymentNote"
         ]
 
         const updates = {}
@@ -151,7 +157,13 @@ const getPublicStoreSettings = async (req, res) => {
                 flashSaleBadge: settings.flashSaleBadge,
                 flashSaleTitle: settings.flashSaleTitle,
                 flashSaleMessage: settings.flashSaleMessage,
-                flashSaleEndsAt: settings.flashSaleEndsAt
+                flashSaleEndsAt: settings.flashSaleEndsAt,
+                manualBkashNumber: settings.manualBkashNumber,
+                manualNagadNumber: settings.manualNagadNumber,
+                manualBankName: settings.manualBankName,
+                manualBankAccountName: settings.manualBankAccountName,
+                manualBankAccountNumber: settings.manualBankAccountNumber,
+                manualPaymentNote: settings.manualPaymentNote
             }
         })
     } catch (error) {
