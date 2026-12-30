@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { FiEye, FiEyeOff, FiLock } from "react-icons/fi";
+import { FcGoogle } from "react-icons/fc";
 import Button from "../Button";
 import Container from "../Container";
 import { useShop } from "../../context/ShopContext";
@@ -99,41 +100,74 @@ const Login = () => {
               <div className="flex justify-end">
                 <Link to="/forgot-password" className="cursor-pointer text-[10px] font-medium uppercase tracking-[0.12em] text-[#756F66] underline underline-offset-4 transition-colors hover:text-[#171512]">Forgot password?</Link>
               </div>
-              <div className="flex w-full min-w-0 justify-center overflow-hidden">
-                <GoogleLogin
-                  text="signin_with"
-                  onSuccess={async (credentialResponse) => {
-                    const credential = credentialResponse?.credential;
-                    if (!credential) {
-                      setError("Google sign-in did not return a credential. Please try again.");
-                      return;
-                    }
-                    if (submitting) return;
-                    setError("");
-                    setShowResend(false);
-                    setSubmitting(true);
-
-                    try {
-                      await googleLogin(credential);
-                      const destination =
-                        location.state?.from?.pathname || location.state?.from || "/profile";
-                      navigate(destination, { replace: true });
-                    } catch (googleError) {
-                      setError(
-                        getErrorMessage(googleError, "Google sign-in failed. Please try again."),
-                      );
-                    } finally {
-                      setSubmitting(false);
-                    }
-                  }}
-                  onError={() => {
-                    setShowResend(false);
-                    setError("Google sign-in failed. Please try again.");
-                  }}
-                />
-              </div>
               <Button type="submit" disabled={submitting} btnText={<><FiLock aria-hidden="true" /> {submitting ? "Signing in..." : "Sign in to archive"}</>} className="flex w-full items-center justify-center gap-2 rounded-full bg-[#171512] py-3.5 text-xs font-semibold uppercase tracking-[0.18em] text-white transition-colors duration-200 hover:bg-[#C32929] disabled:opacity-60" />
             </form>
+
+            <div className="mt-5 min-w-0">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="h-px flex-1 bg-[#EAEAEA]" />
+                <span className="text-[10px] font-medium uppercase tracking-[0.14em] text-[#9A948B]">
+                  OR
+                </span>
+                <span className="h-px flex-1 bg-[#EAEAEA]" />
+              </div>
+              <div className="group relative mt-5 w-full min-w-0 overflow-hidden rounded-full focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#171512]">
+                <Button
+                  type="button"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  btnText={
+                    <>
+                      <FcGoogle aria-hidden="true" className="shrink-0 text-base" />
+                      <span className="min-w-0 truncate">Continue with Google</span>
+                    </>
+                  }
+                  className="flex h-12 w-full min-w-0 items-center justify-center gap-2.5 rounded-full border border-neutral-300 bg-white px-4 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#171512] transition-colors group-hover:border-[#171512] group-hover:bg-[#F7F5F2]"
+                />
+                <div className="pointer-events-auto absolute inset-0 z-10 opacity-0 [&>div]:h-full! [&>div]:w-full! [&>div>div]:h-full! [&>div>div]:w-full! [&>div>div>div]:h-full! [&>div>div>div]:w-full! [&_iframe]:h-full! [&_iframe]:w-full! [&_[role=button]]:h-full! [&_[role=button]]:w-full! [&_[role=button]]:max-w-none! [&_[role=button]]:min-w-0!">
+                  <GoogleLogin
+                    locale="en"
+                    shape="pill"
+                    size="large"
+                    theme="outline"
+                    width={400}
+                    text="continue_with"
+                    containerProps={{
+                      className: "h-full! w-full!",
+                      style: { width: "100%", height: "100%" },
+                    }}
+                    onSuccess={async (credentialResponse) => {
+                      const credential = credentialResponse?.credential;
+                      if (!credential) {
+                        setError("Google sign-in did not return a credential. Please try again.");
+                        return;
+                      }
+                      if (submitting) return;
+                      setError("");
+                      setShowResend(false);
+                      setSubmitting(true);
+
+                      try {
+                        await googleLogin(credential);
+                        const destination =
+                          location.state?.from?.pathname || location.state?.from || "/profile";
+                        navigate(destination, { replace: true });
+                      } catch (googleError) {
+                        setError(
+                          getErrorMessage(googleError, "Google sign-in failed. Please try again."),
+                        );
+                      } finally {
+                        setSubmitting(false);
+                      }
+                    }}
+                    onError={() => {
+                      setShowResend(false);
+                      setError("Google sign-in failed. Please try again.");
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
 
             <p className="mt-5 text-center text-xs text-[#756F66]">New to UOMO? <Link to="/register" className="cursor-pointer font-medium text-[#171512] underline underline-offset-4">Create a private account</Link></p>
           </section>
