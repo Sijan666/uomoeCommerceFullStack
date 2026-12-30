@@ -23,6 +23,23 @@ export async function createPayment(payload = {}) {
   return {
     paymentUrl: response?.payment_url || "",
     order,
+    demoPayment: Boolean(response?.demoPayment),
+    message: response?.message || "",
+    raw: response,
+  };
+}
+
+export async function completeDemoPayment(tranId, outcome) {
+  const response = await api.post(
+    `/user/payment/demo/${encodeURIComponent(tranId)}`,
+    { outcome },
+  );
+  const order = response?.order ? normalizeOrder(response.order) : null;
+
+  return {
+    success: Boolean(response?.success),
+    message: response?.message || "",
+    order,
     raw: response,
   };
 }
