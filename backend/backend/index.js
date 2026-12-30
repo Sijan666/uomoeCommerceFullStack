@@ -82,6 +82,13 @@ if (swaggerEnabled) {
     app.use("/api-docs", swaggerUI.serve, swaggerUI.setup(specs));
 }
 
+app.get('/health', (req, res) => {
+    res.status(200).json({
+        status: 'ok',
+        timestamp: new Date().toISOString(),
+    });
+});
+
 app.use('/api/v1/auth', authRoute)
 app.use('/api/v1/user', userRoute)
 app.use('/api/v1/admin',adminMiddleware, adminRoute)
