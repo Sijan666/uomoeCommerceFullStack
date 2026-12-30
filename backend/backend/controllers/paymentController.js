@@ -123,6 +123,11 @@ const getStoreSettingsForPayment = async () => {
 
 const makeTranId = () => `eco_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`
 
+const normalizePaymentMethodKey = (value) => String(value || "").trim().toLowerCase()
+
+const isDemoPaymentEnabled = () =>
+    String(process.env.DEMO_PAYMENT_MODE || "").trim().toLowerCase() === "true"
+
 const handlePaymentGatewayError = (res, error, fallbackMessage) => {
     if (error?.name === "AbortError" || error?.code === "GATEWAY_TIMEOUT") {
         return res.status(504).json({
@@ -252,6 +257,12 @@ const paymentController = async (req, res) => {
     try {
         let { desc, cus_name, cus_email, cus_add1, cus_add2, cus_city, cus_state, cus_postcode, cus_phone, coupon, paymentMethod } = req.body
         const owner = req.user && req.user._id ? req.user._id : null
+        const paymentMethodKey = normalizePaymentMethodKey(paymentMethod)
+        const isCodPayment = paymentMethodKey === "cod"
+        const isManualTransfer = paymentMethodKey === "manual_transfer"
+        const isDemoPayment = paymentMethodKey === "demo"
+        const manualTrxId = String(req.body.trxId || "").trim()
+        const manualSenderNumber = String(req.body.senderNumber || "").trim()
 
         if (!owner) {
             return res.status(401).json({
@@ -264,6 +275,28 @@ const paymentController = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "Please fill all the required fields"
+            })
+        }
+
+        if (isManualTransfer) {
+            if (!manualTrxId) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Please enter the transfer Transaction ID (TrxID)."
+                })
+            }
+            if (!manualSenderNumber) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Please enter the sender number used for the transfer."
+                })
+            }
+        }
+
+        if (isDemoPayment && !isDemoPaymentEnabled()) {
+            return res.status(400).json({
+                success: false,
+                message: "Demo payment mode is currently disabled."
             })
         }
 
@@ -347,7 +380,14 @@ const paymentController = async (req, res) => {
             tax,
             coupon: appliedCoupon ? appliedCoupon.code : undefined,
             desc,
-            paymentMethod: paymentMethod || "Credit / Debit Card",
+            paymentMethod: isCodPayment || isManualTransfer || isDemoPayment
+                ? paymentMethodKey
+                : paymentMethod || "Credit / Debit Card",
+            paymentStatus: isManualTransfer ? "verification_pending" : "pending",
+            orderStatus: isCodPayment || isManualTransfer ? "confirmed" : "pending",
+            trxId: isManualTransfer ? manualTrxId : "",
+            senderNumber: isManualTransfer ? manualSenderNumber : "",
+            demoPayment: isDemoPayment,
             fullName: customerFields.fullName,
             email: customerFields.email,
             phone: customerFields.phone,
@@ -388,6 +428,33 @@ const paymentController = async (req, res) => {
                     message: couponError.message || "Coupon could not be applied"
                 })
             }
+        }
+
+        if (isCodPayment || isManualTransfer) {
+            await Cart.deleteMany({ owner })
+            queueOrderConfirmationEmail(saveOrder.email, saveOrder)
+            createdOrder = null
+
+            return res.status(200).json({
+                success: true,
+                payment_url: "",
+                order: saveOrder,
+                message: isCodPayment
+                    ? "Order confirmed. Payment is due on delivery."
+                    : "Transfer details received. Payment verification is pending."
+            })
+        }
+
+        if (isDemoPayment) {
+            createdOrder = null
+
+            return res.status(200).json({
+                success: true,
+                payment_url: "",
+                order: saveOrder,
+                demoPayment: true,
+                message: "Demo payment gateway ready."
+            })
         }
 
         const payload = makePaymentPayload({
@@ -502,6 +569,44 @@ const paymentVerifyController = async (req, res) => {
             })
         }
 
+        const existingPaymentMethod = normalizePaymentMethodKey(existingOrder.paymentMethod)
+
+        if (existingPaymentMethod === "cod" || existingPaymentMethod === "manual_transfer") {
+            return res.status(200).json({
+                success: true,
+                message: existingPaymentMethod === "cod"
+                    ? "Order confirmed. Payment is due on delivery."
+                    : "Transfer details received. Payment verification is pending.",
+                order: existingOrder
+            })
+        }
+
+        if (existingPaymentMethod === "demo") {
+            const demoStatus = normalizeOrderStatus(existingOrder.status)
+
+            if (PAID_LIKE_STATUSES.includes(demoStatus)) {
+                return res.status(200).json({
+                    success: true,
+                    message: "Payment Paid",
+                    order: existingOrder
+                })
+            }
+
+            if (demoStatus === "failed") {
+                return res.status(400).json({
+                    success: false,
+                    message: "Payment failed",
+                    order: existingOrder
+                })
+            }
+
+            return res.status(409).json({
+                success: false,
+                message: "Demo payment has not been completed yet.",
+                order: existingOrder
+            })
+        }
+
         const currentStatus = normalizeOrderStatus(existingOrder.status)
 
         if (PAID_LIKE_STATUSES.includes(currentStatus)) {
@@ -582,7 +687,10 @@ const paymentVerifyController = async (req, res) => {
 
         if (["failed", "cancelled", "canceled"].includes(payStatusLower)) {
             await releaseOrderStockAndCoupon(order)
-            const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "failed")
+            const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "failed", {
+                paymentStatus: "failed",
+                orderStatus: "failed"
+            })
             finalized = true
             if (updatedOrder) {
                 updatedOrder.stockAdjusted = false
@@ -670,7 +778,10 @@ const paymentVerifyController = async (req, res) => {
                 throw error
             }
 
-            const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "paid")
+            const updatedOrder = await transitionOrderStatus(order._id, ["verifying"], "paid", {
+                paymentStatus: "paid",
+                orderStatus: "confirmed"
+            })
             finalized = true
 
             if (!updatedOrder) {
@@ -1234,4 +1345,184 @@ const retryPaymentController = async (req, res) => {
     }
 }
 
-module.exports = { paymentController, paymentVerifyController, reOrderController, retryPaymentController }
+// simulated / sandbox demo gateway completion
+const demoPaymentController = async (req, res) => {
+    try {
+        if (!isDemoPaymentEnabled()) {
+            return res.status(400).json({
+                success: false,
+                message: "Demo payment mode is currently disabled."
+            })
+        }
+
+        const owner = req.user && req.user._id ? req.user._id : null
+        const { tranId } = req.params
+        const outcome = String(req.body && req.body.outcome || "").trim().toLowerCase()
+
+        if (!owner) {
+            return res.status(401).json({
+                success: false,
+                message: "Unauthorized"
+            })
+        }
+
+        if (!tranId || !["success", "fail"].includes(outcome)) {
+            return res.status(400).json({
+                success: false,
+                message: "Please provide a valid demo transaction and outcome."
+            })
+        }
+
+        const order = await Order.findOne({ tran_id: tranId })
+
+        if (!order) {
+            return res.status(404).json({
+                success: false,
+                message: "Order not found"
+            })
+        }
+
+        if (String(order.owner) !== String(owner)) {
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to complete this demo payment"
+            })
+        }
+
+        if (normalizePaymentMethodKey(order.paymentMethod) !== "demo" || !order.demoPayment) {
+            return res.status(400).json({
+                success: false,
+                message: "This order is not a demo gateway payment."
+            })
+        }
+
+        const currentStatus = normalizeOrderStatus(order.status)
+
+        if (outcome === "fail") {
+            if (currentStatus === "failed") {
+                return res.status(200).json({
+                    success: false,
+                    message: "Demo payment declined by gateway.",
+                    order
+                })
+            }
+
+            if (PAID_LIKE_STATUSES.includes(currentStatus)) {
+                return res.status(409).json({
+                    success: false,
+                    message: "This demo order has already been paid.",
+                    order
+                })
+            }
+
+            await releaseOrderStockAndCoupon(order)
+            const updatedOrder = await transitionOrderStatus(
+                order._id,
+                ["pending"],
+                "failed",
+                {
+                    paymentStatus: "failed",
+                    orderStatus: "failed"
+                }
+            )
+
+            return res.status(200).json({
+                success: false,
+                message: "Demo payment declined by gateway. You can retry the simulation.",
+                order: updatedOrder || order
+            })
+        }
+
+        if (PAID_LIKE_STATUSES.includes(currentStatus)) {
+            return res.status(200).json({
+                success: true,
+                message: "Payment Paid",
+                order
+            })
+        }
+
+        if (!["pending", "failed"].includes(currentStatus)) {
+            return res.status(409).json({
+                success: false,
+                message: "This demo order can no longer be paid.",
+                order
+            })
+        }
+
+        try {
+            await applyOrderStockAndCoupon(order)
+        } catch (error) {
+            if (error && (error.code === "INSUFFICIENT_STOCK" || error.code === "COUPON_UNAVAILABLE")) {
+                await releaseOrderStockAndCoupon(order)
+                const failedOrder = await transitionOrderStatus(
+                    order._id,
+                    ["pending", "failed"],
+                    "failed",
+                    {
+                        paymentStatus: "failed",
+                        orderStatus: "failed"
+                    }
+                )
+                return res.status(409).json({
+                    success: false,
+                    message: error.message || "Unable to complete demo payment.",
+                    order: failedOrder || order
+                })
+            }
+            throw error
+        }
+
+        const updatedOrder = await transitionOrderStatus(
+            order._id,
+            ["pending", "failed"],
+            "paid",
+            {
+                paymentStatus: "paid",
+                orderStatus: "confirmed"
+            }
+        )
+
+        if (!updatedOrder) {
+            const latestOrder = await Order.findById(order._id)
+            if (latestOrder && PAID_LIKE_STATUSES.includes(normalizeOrderStatus(latestOrder.status))) {
+                return res.status(200).json({
+                    success: true,
+                    message: "Payment Paid",
+                    order: latestOrder
+                })
+            }
+            return res.status(409).json({
+                success: false,
+                message: "Order status changed while completing demo payment.",
+                order: latestOrder || order
+            })
+        }
+
+        await Cart.deleteMany({ owner: updatedOrder.owner })
+        queueOrderConfirmationEmail(updatedOrder.email, updatedOrder)
+
+        return res.status(200).json({
+            success: true,
+            message: "Payment Paid",
+            order: updatedOrder
+        })
+    } catch (error) {
+        console.error(
+            "[ERROR] Demo payment completion failed:",
+            error && error.name,
+            error && error.message
+        )
+        return res.status(500).json({
+            success: false,
+            message: "Internal server error while completing demo payment"
+        })
+    }
+}
+
+module.exports = {
+    paymentController,
+    paymentVerifyController,
+    reOrderController,
+    retryPaymentController,
+    demoPaymentController
+}
