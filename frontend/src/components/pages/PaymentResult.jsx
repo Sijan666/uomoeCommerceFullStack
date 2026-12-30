@@ -224,6 +224,11 @@ const PaymentResult = ({ status = "success" }) => {
   const effectiveStatus = isFailedResult ? "failed" : status;
   const copy = STATUS_COPY[effectiveStatus] || STATUS_COPY.success;
   const showIncomplete = !isSuccess || isFailedResult;
+  const paymentMethodKey = String(order?.paymentMethod || "").trim().toLowerCase();
+  const isCodOrder = paymentMethodKey === "cod";
+  const isManualTransferOrder = paymentMethodKey === "manual_transfer";
+  const isOfflineOrder = isCodOrder || isManualTransferOrder;
+  const isDemoOrder = paymentMethodKey === "demo";
 
   if (phase === "loading" || phase === "verifying") {
     return <Loader />;
@@ -240,17 +245,27 @@ const PaymentResult = ({ status = "success" }) => {
   );
 
   const title = showVerifiedSuccess
-    ? STATUS_COPY.success.title
+    ? isCodOrder
+      ? "Order confirmed"
+      : isManualTransferOrder
+        ? "Transfer details received"
+        : STATUS_COPY.success.title
     : showSuccessError
       ? "We could not verify your payment yet"
       : copy.title;
   const description = showVerifiedSuccess
-    ? copy.description
+    ? isCodOrder
+      ? "Your order is confirmed. Please have the order total ready to pay in cash when your delivery arrives."
+      : isManualTransferOrder
+        ? "Your transfer details are saved and pending concierge verification. We will confirm your order once the TrxID is verified."
+        : copy.description
     : showSuccessError
       ? "Your payment may still be processing. Check the status again without paying twice."
       : copy.description;
   const eyebrow = showVerifiedSuccess
-    ? STATUS_COPY.success.eyebrow
+    ? isOfflineOrder
+      ? "UOMO Atelier · Order confirmed"
+      : STATUS_COPY.success.eyebrow
     : showSuccessError
       ? "Payment verification pending"
       : copy.eyebrow;
@@ -306,7 +321,7 @@ const PaymentResult = ({ status = "success" }) => {
               </div>
               <div>
                 <p className="text-[10px] uppercase tracking-[0.14em] text-[#756F66]">
-                  Amount paid
+                  {isOfflineOrder ? "Order total" : "Amount paid"}
                 </p>
                 <p className="mt-1 font-medium">{money(order.total)}</p>
               </div>
@@ -314,8 +329,22 @@ const PaymentResult = ({ status = "success" }) => {
                 <p className="text-[10px] uppercase tracking-[0.14em] text-[#756F66]">
                   Payment status
                 </p>
-                <p className="mt-1 font-medium capitalize">Paid</p>
+                <p className="mt-1 font-medium">
+                  {isCodOrder
+                    ? "Pending · pay on delivery"
+                    : isManualTransferOrder
+                      ? "Verification pending"
+                      : "Paid"}
+                </p>
               </div>
+              {isManualTransferOrder && order.trxId ? (
+                <div className="sm:col-span-3">
+                  <p className="text-[10px] uppercase tracking-[0.14em] text-[#756F66]">
+                    Transfer TrxID
+                  </p>
+                  <p className="mt-1 break-all font-medium">{order.trxId}</p>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -392,7 +421,7 @@ const PaymentResult = ({ status = "success" }) => {
               </>
             ) : null}
 
-            {showIncomplete && orderId ? (
+            {showIncomplete && orderId && !isDemoOrder ? (
               <Button
                 type="button"
                 disabled={working}
