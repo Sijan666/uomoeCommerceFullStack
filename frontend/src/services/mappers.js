@@ -149,6 +149,13 @@ export const DEFAULT_STORE_SETTINGS = {
   flashSaleTitle: "",
   flashSaleMessage: "",
   flashSaleEndsAt: "",
+  manualBkashNumber: "01312-345678",
+  manualNagadNumber: "01812-345678",
+  manualBankName: "UOMO Atelier · City Bank",
+  manualBankAccountName: "UOMO Commerce Ltd.",
+  manualBankAccountNumber: "0123456789012",
+  manualPaymentNote:
+    "Send the exact order total and include your Order ID in the reference. Our concierge verifies transfers within 1 business day.",
 };
 
 export const normalizeStoreSettings = (settings = {}) => {
@@ -185,6 +192,24 @@ export const normalizeStoreSettings = (settings = {}) => {
     flashSaleEndsAt: source.flashSaleEndsAt
       ? new Date(source.flashSaleEndsAt).toISOString()
       : "",
+    manualBkashNumber: String(
+      source.manualBkashNumber ?? DEFAULT_STORE_SETTINGS.manualBkashNumber,
+    ),
+    manualNagadNumber: String(
+      source.manualNagadNumber ?? DEFAULT_STORE_SETTINGS.manualNagadNumber,
+    ),
+    manualBankName: String(
+      source.manualBankName ?? DEFAULT_STORE_SETTINGS.manualBankName,
+    ),
+    manualBankAccountName: String(
+      source.manualBankAccountName ?? DEFAULT_STORE_SETTINGS.manualBankAccountName,
+    ),
+    manualBankAccountNumber: String(
+      source.manualBankAccountNumber ?? DEFAULT_STORE_SETTINGS.manualBankAccountNumber,
+    ),
+    manualPaymentNote: String(
+      source.manualPaymentNote ?? DEFAULT_STORE_SETTINGS.manualPaymentNote,
+    ),
   };
 };
 
@@ -333,6 +358,15 @@ export const normalizeOrder = (order = {}) => {
     (sum, item) => sum + item.price * item.quantity,
     0,
   );
+  const normalizedOrderStatus = String(order.status || "pending").toLowerCase();
+  const paymentStatus = ["paid", "processing", "shipped", "delivered"].includes(
+    normalizedOrderStatus,
+  )
+    ? "paid"
+    : order.paymentStatus ||
+      (["failed", "cancelled"].includes(normalizedOrderStatus)
+        ? normalizedOrderStatus
+        : "pending");
 
   return {
     ...order,
@@ -364,6 +398,11 @@ export const normalizeOrder = (order = {}) => {
     shipping: order.shipping || order.deliveryMethod || "Delivery",
     desc: order.desc || "",
     paymentMethod: order.paymentMethod || "Credit / Debit Card",
+    paymentStatus,
+    orderStatus: order.orderStatus || normalizedOrderStatus,
+    trxId: order.trxId || "",
+    senderNumber: order.senderNumber || "",
+    demoPayment: Boolean(order.demoPayment),
     status: order.status || "pending",
     subtotal: Number(order.subtotal ?? fallbackSubtotal) || 0,
     discount: Number(order.discount) || 0,
