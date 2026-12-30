@@ -3,7 +3,7 @@ const { updateprofileController } = require("../controllers/userController")
 const { getSingleProduct, allproducts, ratingController, updateReviewController, getProductReviews } = require("../controllers/productController")
 const { ownerwisecategory, categorywisesubcategory, allsubCategories, allCategories } = require("../controllers/vendorController")
 const { createCart, increDecre, getCart, removeCartItem, clearCart } = require("../controllers/cartController")
-const { paymentController, paymentVerifyController, reOrderController, retryPaymentController } = require("../controllers/paymentController")
+const { paymentController, paymentVerifyController, reOrderController, retryPaymentController, demoPaymentController } = require("../controllers/paymentController")
 const { addToWishlistController, removeFromWishlistController, getWishlistController } = require("../controllers/wishlistController")
 const { validateCoupon } = require("../controllers/couponController")
 const { getUserOrders, getUserOrderById, cancelUserOrder } = require("../controllers/orderController")
@@ -371,6 +371,7 @@ router.post('/payment' , userMiddleware, paymentController)
  *         description: payment verification result
  */
 router.get('/payment/verify/:tran_id/:owner', userMiddleware, paymentVerifyController)
+router.post('/payment/demo/:tranId', userMiddleware, demoPaymentController)
 
 /**
  * @swagger
