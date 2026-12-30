@@ -844,6 +844,8 @@ export function ShopProvider({ children }) {
         shippingCost: Number(details.shippingCost ?? shippingCost) || 0,
         tax: Number(details.tax ?? tax) || 0,
         estimatedTax: Number(details.estimatedTax ?? details.tax ?? tax) || 0,
+        trxId: String(details.trxId || "").trim() || undefined,
+        senderNumber: String(details.senderNumber || "").trim() || undefined,
         shippingAddress: {
           street: String(address.street || user.address || "").trim(),
           apartment: String(address.apartment || "").trim(),
@@ -855,6 +857,16 @@ export function ShopProvider({ children }) {
 
       const result = await createPayment(payload);
       refreshOrders(user).catch(() => {});
+      const paymentMethodKey = String(
+        result?.order?.paymentMethod || details.paymentMethod || "",
+      )
+        .trim()
+        .toLowerCase();
+
+      if (["cod", "manual_transfer", "demo"].includes(paymentMethodKey)) {
+        return result;
+      }
+
       redirectToPayment(result.paymentUrl);
       return result;
     },
