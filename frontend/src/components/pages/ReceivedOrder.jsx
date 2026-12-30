@@ -7,6 +7,13 @@ import Image from "../Image";
 import { useShop } from "../../context/ShopContext";
 
 const money = (value) => `$${Number(value || 0).toFixed(2)}`;
+const PAYMENT_METHOD_LABELS = {
+  cod: "Cash on Delivery",
+  manual_transfer: "Bank / bKash / Nagad Transfer",
+  demo: "Demo Gateway",
+};
+const formatPaymentMethod = (method) =>
+  PAYMENT_METHOD_LABELS[String(method || "").trim().toLowerCase()] || method || "—";
 
 const ReceivedOrder = () => {
   const { findOrder } = useShop();
@@ -81,7 +88,7 @@ const ReceivedOrder = () => {
               <div className="mt-5 grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
                 <div><p className="text-[10px] uppercase tracking-[0.14em] text-[#756F66]">Order date</p><p className="mt-1 font-medium">{new Date(order.createdAt).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}</p></div>
                 <div><p className="text-[10px] uppercase tracking-[0.14em] text-[#756F66]">Delivering to</p><p className="mt-1 break-words font-medium">{address || order.fullName || "Address on file"}</p></div>
-                <div><p className="text-[10px] uppercase tracking-[0.14em] text-[#756F66]">Payment</p><p className="mt-1 font-medium">{order.paymentMethod || "—"}</p></div>
+                <div><p className="text-[10px] uppercase tracking-[0.14em] text-[#756F66]">Payment</p><p className="mt-1 font-medium">{formatPaymentMethod(order.paymentMethod)}</p></div>
               </div>
             </section>
 
